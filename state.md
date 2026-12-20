@@ -24,7 +24,7 @@
 ## 2. Current Snapshot
 
 - **Project phase:** All v1 + security/perf hardening complete (`T-00` through `T-14` done & committed).
-- **Completed tickets:** `17 / 17`
+- **Completed tickets:** `18 / 18`
 - **In progress:** None
 - **Next ready ticket(s):** None — ready for real-browser QA or v2 features.
 - **Known blockers / risks:** None yet.
@@ -57,6 +57,7 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-14` | `[FRONTEND]` | Med+low fixes ($O(k\log k)$ z-order culling, `Map` LRU `ImageCache`, memoized overlays + Markdown, `LinkCardOverlay` hover fix, `PdfReader` resize debounce + `page.cleanup` + parallel TOC + floating key scoping, safe URL guards, sequential PDF drop, cache reset on folder switch) | `T-12`, `T-13` | `DONE` | Agent Session 1 | `typecheck`, `test` (35/35), `build` | `SPEC.md` §§ 5.2, 5.4, 6 |
 | `T-15` | `[FRONTEND]` | Curved arrows, side anchor binding, connector resize bugfix & layer up/down controls | `T-14` | `DONE` | Agent Session 1 | `typecheck`, `test` (38/38), `build` | `SPEC.md` §§ 4, 5.3 |
 | `T-16` | `[BACKEND]` | Fix Node 20/22 `pinnedHttpGet` `{ all: true }` lookup bug breaking YouTube/link thumbnails | `T-11` | `DONE` | Agent Session 1 | `typecheck`, `linkPreview.test` (6/6), `build:server` | `SPEC.md` § 5.2 |
+| `T-17` | `[FRONTEND]` | Fix blurry PDF text on zoom (HiDPI `transform`, 2x–3x oversampling, integer CSS px, `Ctrl`+wheel vector zoom, `--scale-factor`) | `T-09` | `DONE` | Agent Session 1 | `typecheck`, `build:web` | `SPEC.md` § 5.4 |
 
 > **Parallelism note:** Once `T-01` is `DONE`, `T-02` (`[BACKEND]`) and `T-04` (`[FRONTEND]`) can run in parallel. Once `T-02` & `T-05` are `DONE`, `T-03`, `T-06`, and `T-07` can run in parallel. Once `T-03` & `T-07` are `DONE`, `T-08` and `T-09` can run in parallel.
 
@@ -179,3 +180,7 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 ### 2026-12-20 — `T-16` `[BACKEND]` Completed (Fix YouTube / Link Preview Fetching on Node 22)
 - **Changes:** Fixed `pinnedHttpGet` in `server/linkPreview.ts` to handle Node 20/22 Happy Eyeballs `opts.all === true` lookup callbacks (returns array of validated records sorted IPv4-first instead of a single string, which previously threw `ERR_INVALID_IP_ADDRESS` and silently degraded every preview to `fallback`). Added real in-process `http.createServer` regression test in `tests/linkPreview.test.ts`.
 - **Verification:** `npm run typecheck` (passed), `tests/linkPreview.test.ts` (6/6 passed), `npm run build:server` (`dist-server/index.js` 53.9kb).
+
+### 2026-12-20 — `T-17` `[FRONTEND]` Completed (Crisp PDF Text on Zoom)
+- **Changes:** Updated `src/pdf/PdfReader.tsx` to intercept `Ctrl`/`Meta`+wheel inside the PDF stage for true vector re-render zoom (up to `4x`), use `pdf.js` v4's official `transform` param instead of manual `ctx.setTransform`, oversample at `min(3, max(dpr, 2))` capped at `4096px` max edge with integer CSS dimensions, and set `--scale-factor` on the `TextLayer` container.
+- **Verification:** `npm run typecheck` (passed), `npm run build:web` (`dist/` built cleanly).

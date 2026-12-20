@@ -237,12 +237,27 @@ export function PdfReader({
   const adjustZoom = useCallback(
     (delta: number) => {
       const base = typeof zoom === "number" ? zoom : 1.0;
-      const next = Math.round(Math.min(3, Math.max(0.4, base + delta)) * 100) / 100;
+      const next = Math.round(Math.min(4, Math.max(0.4, base + delta)) * 100) / 100;
       setZoom(next);
       onStateChange({ zoom: next });
     },
     [zoom, onStateChange]
   );
+
+  // Intercept Ctrl/Meta + wheel inside the PDF reader so zooming performs crisp vector re-render
+  // instead of letting the browser stretch a low-resolution canvas bitmap!
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const step = e.deltaY < 0 ? 0.15 : -0.15;
+      adjustZoom(step);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [adjustZoom]);
 
   // Keyboard navigation (scoped to panel focus in floating mode so Canvas Space-pan/Esc don't clash)
   useEffect(() => {
@@ -696,34 +711,42 @@ function PdfPageCanvas({
         } else {
           scale = zoom;
         }
-        scale = Math.max(0.3, Math.min(3.5, scale));
+        scale = Math.max(0.3, Math.min(4, scale));
 
         const viewport = page.getViewport({ scale });
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        // Always oversample at least 2x (up to 3x, capped safely at 4096px edge) for razor-sharp text
+        // even on 100%/125% Windows displays; use pdf.js v4's official `transform` param.
+        const rawScale = Math.min(3, Math.max(window.devicePixelRatio || 1, 2));
+        const maxDim = Math.max(viewport.width, viewport.height);
+        const outputScale = maxDim * rawScale > 4096 ? Math.max(1, 4096 / maxDim) : rawScale;
+
+        const cssW = Math.floor(viewport.width);
+        const cssH = Math.floor(viewport.height);
         const canvas = canvasRef.current;
         if (!canvas) return;
 
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
-        setSize({ width: viewport.width, height: viewport.height });
+        canvas.width = Math.floor(cssW * outputScale);
+        canvas.height = Math.floor(cssH * outputScale);
+        canvas.style.width = `${cssW}px`;
+        canvas.style.height = `${cssH}px`;
+        setSize({ width: cssW, height: cssH });
 
-        const ctx = canvas.getContext("2d");
+        const ctx = canvas.getContext("2d", { alpha: false });
         if (!ctx) return;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, viewport.width, viewport.height);
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        renderTask = page.render({ canvasContext: ctx, viewport });
+        const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
+        renderTask = page.render({ canvasContext: ctx, viewport, transform });
         await renderTask.promise;
 
-        // Render selectable text layer
+        // Render selectable text layer aligned with exact scale factor
         if (!cancelled && textLayerRef.current) {
           const container = textLayerRef.current;
           container.innerHTML = "";
-          container.style.width = `${viewport.width}px`;
-          container.style.height = `${viewport.height}px`;
+          container.style.width = `${cssW}px`;
+          container.style.height = `${cssH}px`;
+          container.style.setProperty("--scale-factor", String(viewport.scale));
           try {
             const textContent = await page.getTextContent();
             if (cancelled) return;
