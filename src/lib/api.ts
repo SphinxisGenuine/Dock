@@ -1,0 +1,111 @@
+import type {
+  ApiErrorResponse,
+  AssetMeta,
+  CanvasDocument,
+  CanvasResponse,
+  LinkPreviewResponse,
+  RecentFoldersResponse,
+} from "../../shared/canvas";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      ...(init?.body && !(init.body instanceof FormData)
+        ? { "Content-Type": "application/json" }
+        : {}),
+      ...init?.headers,
+    },
+  });
+
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    let code: string | undefined;
+    try {
+      const body = (await res.json()) as Partial<ApiErrorResponse>;
+      if (body.error) message = body.error;
+      if (body.code) code = body.code;
+    } catch {
+      // Keep fallback message
+    }
+    throw new ApiError(message, res.status, code);
+  }
+
+  return (await res.json()) as T;
+}
+
+export function assetUrl(id: string): string {
+  return `/api/assets/${encodeURIComponent(id)}`;
+}
+
+export function thumbUrl(id: string, size: "sm" | "md" | "cover" = "sm"): string {
+  return `/api/assets/${encodeURIComponent(id)}/thumb?size=${size}`;
+}
+
+export const api = {
+  getCanvas(): Promise<CanvasResponse> {
+    return requestJson<CanvasResponse>("/api/canvas");
+  },
+
+  saveCanvas(doc: CanvasDocument): Promise<CanvasResponse> {
+    return requestJson<CanvasResponse>("/api/canvas", {
+      method: "PUT",
+      body: JSON.stringify(doc),
+    });
+  },
+
+  getRecentFolders(): Promise<RecentFoldersResponse> {
+    return requestJson<RecentFoldersResponse>("/api/folders/recent");
+  },
+
+  openFolder(path: string): Promise<CanvasResponse> {
+    return requestJson<CanvasResponse>("/api/folders/open", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    });
+  },
+
+  uploadAsset(file: File | Blob, fileName?: string): Promise<AssetMeta> {
+    const form = new FormData();
+    const resolvedName =
+      fileName ?? (file instanceof File && file.name ? file.name : "upload.bin");
+    form.append("file", file, resolvedName);
+    return requestJson<AssetMeta>("/api/assets", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  uploadCover(assetId: string, blob: Blob): Promise<{ ok: true }> {
+    return requestJson<{ ok: true }>(`/api/assets/${encodeURIComponent(assetId)}/cover`, {
+      method: "POST",
+      headers: { "Content-Type": blob.type || "image/webp" },
+      body: blob,
+    });
+  },
+
+  previewLink(url: string): Promise<LinkPreviewResponse> {
+    return requestJson<LinkPreviewResponse>("/api/links/preview", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    });
+  },
+
+  deleteAsset(assetId: string): Promise<{ deleted: true }> {
+    return requestJson<{ deleted: true }>(`/api/assets/${encodeURIComponent(assetId)}`, {
+      method: "DELETE",
+    });
+  },
+};
