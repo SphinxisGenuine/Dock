@@ -34,6 +34,7 @@ describe("canvasStore", () => {
       folderPath: "/board-a",
       folderLabel: "board-a",
       document: createEmptyCanvas("board-a"),
+      camera: { x: 0, y: 0, zoom: 1 },
       saveStatus: "saved",
       saveError: null,
       selectedIds: [],
@@ -95,6 +96,38 @@ describe("canvasStore", () => {
     expect(saveSpy.mock.invocationCallOrder[0]!).toBeLessThan(
       openSpy.mock.invocationCallOrder[0]!
     );
+  });
+
+  it("keeps camera updates decoupled from document reference and merges on save", async () => {
+    const saveSpy = vi.spyOn(api, "saveCanvas").mockImplementation(async (doc) => ({
+      folderPath: "/board-a",
+      label: "board-a",
+      document: doc,
+    }));
+
+    const beforeDoc = useCanvasStore.getState().document;
+    useCanvasStore.getState().setCamera({ x: 320, y: -140, zoom: 1.75 });
+    const afterDoc = useCanvasStore.getState().document;
+
+    // Crucial perf invariant: panning/zooming never clones document
+    expect(afterDoc).toBe(beforeDoc);
+    expect(useCanvasStore.getState().camera).toEqual({ x: 320, y: -140, zoom: 1.75 });
+
+    await useCanvasStore.getState().flushSave();
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(saveSpy.mock.calls[0]![0].camera).toEqual({ x: 320, y: -140, zoom: 1.75 });
+  });
+
+  it("stores only touched element diffs in undo history", () => {
+    const store = useCanvasStore.getState();
+    store.applyOps({ type: "upsert", element: makeRect("r1", 0, 0) });
+    store.applyOps({ type: "upsert", element: makeRect("r2", 200, 0) });
+    store.applyOps({ type: "patch", id: "r1", patch: { x: 42 } });
+
+    const top = useCanvasStore.getState().past[useCanvasStore.getState().past.length - 1]!;
+    expect(Object.keys(top.beforeElements)).toEqual(["r1"]);
+    expect(Object.keys(top.afterElements)).toEqual(["r1"]);
+    expect(top.beforeZOrder).toBeUndefined();
   });
 
   it("marks saveStatus error on failed save and recovers on retry", async () => {

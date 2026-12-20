@@ -35,6 +35,7 @@ import { SpatialIndex } from "./spatialIndex";
 
 export interface CanvasSnapshot {
   document: CanvasDocument;
+  camera: CameraState;
   selectedIds: string[];
   theme: ThemeMode;
   activeTool: ToolId;
@@ -87,19 +88,26 @@ function randomSeed(): number {
   return Math.floor(Math.random() * 2147483647) + 1;
 }
 
-function traceFreehandPath(ctx: CanvasRenderingContext2D, outline: number[][]): void {
-  if (outline.length === 0) return;
+function buildFreehandPath2D(el: StrokeElement): Path2D {
+  const path = new Path2D();
+  if (el.points.length === 0) return path;
+  const pts: Array<[number, number, number]> = el.points.map(([x, y, p]) => [x, y, p ?? 0.5]);
+  const outline = getStroke(pts, {
+    size: Math.max(2, el.strokeWidth * 2.2),
+    thinning: 0.45,
+    smoothing: 0.5,
+    streamline: 0.5,
+  });
+  if (outline.length === 0) return path;
   const first = outline[0]!;
-  ctx.beginPath();
-  ctx.moveTo(first[0]!, first[1]!);
+  path.moveTo(first[0]!, first[1]!);
   for (let i = 1; i < outline.length; i += 1) {
     const curr = outline[i]!;
     const next = outline[(i + 1) % outline.length]!;
-    const midX = (curr[0]! + next[0]!) / 2;
-    const midY = (curr[1]! + next[1]!) / 2;
-    ctx.quadraticCurveTo(curr[0]!, curr[1]!, midX, midY);
+    path.quadraticCurveTo(curr[0]!, curr[1]!, (curr[0]! + next[0]!) / 2, (curr[1]! + next[1]!) / 2);
   }
-  ctx.closePath();
+  path.closePath();
+  return path;
 }
 
 function drawArrowhead(
@@ -130,6 +138,8 @@ export class CanvasEngine {
 
   private readonly spatialIndex = new SpatialIndex();
   private readonly roughCache = new RoughDrawableCache();
+  private readonly strokePathCache = new Map<string, { key: string; path: Path2D }>();
+  private gridPatternCache: { key: string; pattern: CanvasPattern | null } | null = null;
   readonly imageCache = new ImageCache();
   private snapshot: CanvasSnapshot | null = null;
   private visibleIds: string[] = [];
@@ -208,12 +218,12 @@ export class CanvasEngine {
   }
 
   worldToScreen(pt: Point): Point {
-    const cam = this.snapshot?.document.camera ?? { x: 0, y: 0, zoom: 1 };
+    const cam = this.snapshot?.camera ?? { x: 0, y: 0, zoom: 1 };
     return worldToScreen(pt, cam);
   }
 
   screenToWorld(pt: Point): Point {
-    const cam = this.snapshot?.document.camera ?? { x: 0, y: 0, zoom: 1 };
+    const cam = this.snapshot?.camera ?? { x: 0, y: 0, zoom: 1 };
     return screenToWorld(pt, cam);
   }
 
@@ -297,7 +307,7 @@ export class CanvasEngine {
   }
 
   private getViewportWorldRect(overscanPx = OVERSCAN_PX): Rect {
-    const cam = this.snapshot?.document.camera ?? { x: 0, y: 0, zoom: 1 };
+    const cam = this.snapshot?.camera ?? { x: 0, y: 0, zoom: 1 };
     const pad = overscanPx / cam.zoom;
     return {
       x: cam.x - pad,
@@ -333,8 +343,7 @@ export class CanvasEngine {
     const snap = this.snapshot;
     if (!ctx || !snap) return;
 
-    const { document: doc, theme, selectedIds, editingId } = snap;
-    const cam = doc.camera;
+    const { document: doc, camera: cam, theme, selectedIds, editingId } = snap;
     const erasingSet = this.interaction.mode === "erase" ? this.interaction.pendingIds : null;
 
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -402,7 +411,7 @@ export class CanvasEngine {
       };
       ctx.save();
       ctx.globalAlpha = style.opacity;
-      this.drawStroke(ctx, previewStroke);
+      this.drawStroke(ctx, previewStroke, false);
       ctx.restore();
     }
 
@@ -544,20 +553,29 @@ export class CanvasEngine {
     ctx.restore();
   }
 
-  private drawStroke(ctx: CanvasRenderingContext2D, el: StrokeElement): void {
+  private drawStroke(ctx: CanvasRenderingContext2D, el: StrokeElement, useCache = true): void {
     if (el.points.length === 0) return;
-    const pts: Array<[number, number, number]> = el.points.map(([x, y, p]) => [x, y, p ?? 0.5]);
-    const outline = getStroke(pts, {
-      size: Math.max(2, el.strokeWidth * 2.2),
-      thinning: 0.45,
-      smoothing: 0.5,
-      streamline: 0.5,
-    });
+    let path: Path2D;
+    if (useCache) {
+      const key = `${el.points.length}|${el.strokeWidth}`;
+      const cached = this.strokePathCache.get(el.id);
+      if (cached && cached.key === key) {
+        path = cached.path;
+      } else {
+        path = buildFreehandPath2D(el);
+        if (this.strokePathCache.size >= 1500 && !this.strokePathCache.has(el.id)) {
+          const oldest = this.strokePathCache.keys().next().value;
+          if (oldest !== undefined) this.strokePathCache.delete(oldest);
+        }
+        this.strokePathCache.set(el.id, { key, path });
+      }
+    } else {
+      path = buildFreehandPath2D(el);
+    }
     ctx.save();
     ctx.translate(el.x, el.y);
     ctx.fillStyle = el.strokeColor;
-    traceFreehandPath(ctx, outline);
-    ctx.fill();
+    ctx.fill(path);
     ctx.restore();
   }
 
@@ -621,22 +639,36 @@ export class CanvasEngine {
     if (screenSpacing < 8) return;
 
     const fade = Math.min(1, Math.max(0, (screenSpacing - 8) / 14));
-    const alpha = (theme === "dark" ? 0.16 : 0.18) * fade;
-    ctx.fillStyle = theme === "dark" ? `rgba(255,255,255,${alpha})` : `rgba(15,23,42,${alpha})`;
-
+    const alpha = Math.round(((theme === "dark" ? 0.16 : 0.18) * fade) * 100) / 100;
     const radius = Math.min(1.8, Math.max(0.9, 1.2 * cam.zoom));
-    const startX = Math.floor(cam.x / baseSpacing) * baseSpacing;
-    const startY = Math.floor(cam.y / baseSpacing) * baseSpacing;
-    const endX = cam.x + this.width / cam.zoom + baseSpacing;
-    const endY = cam.y + this.height / cam.zoom + baseSpacing;
+    const tileSize = Math.max(8, Math.round(screenSpacing));
+    const key = `${theme}|${tileSize}|${alpha.toFixed(2)}|${radius.toFixed(1)}`;
 
-    for (let wx = startX; wx <= endX; wx += baseSpacing) {
-      const sx = (wx - cam.x) * cam.zoom;
-      for (let wy = startY; wy <= endY; wy += baseSpacing) {
-        const sy = (wy - cam.y) * cam.zoom;
-        ctx.fillRect(sx - radius / 2, sy - radius / 2, radius, radius);
+    if (!this.gridPatternCache || this.gridPatternCache.key !== key) {
+      const tile = document.createElement("canvas");
+      tile.width = tileSize;
+      tile.height = tileSize;
+      const tctx = tile.getContext("2d");
+      if (tctx) {
+        tctx.fillStyle =
+          theme === "dark" ? `rgba(255,255,255,${alpha})` : `rgba(15,23,42,${alpha})`;
+        tctx.fillRect(0, 0, radius, radius);
       }
+      this.gridPatternCache = { key, pattern: ctx.createPattern(tile, "repeat") };
     }
+
+    const pattern = this.gridPatternCache.pattern;
+    if (!pattern) return;
+
+    // Align tiled pattern precisely to world origin using exact screenSpacing phase
+    const offsetX = ((-cam.x * cam.zoom) % tileSize + tileSize) % tileSize;
+    const offsetY = ((-cam.y * cam.zoom) % tileSize + tileSize) % tileSize;
+
+    ctx.save();
+    ctx.translate(offsetX, offsetY);
+    ctx.fillStyle = pattern;
+    ctx.fillRect(-offsetX, -offsetY, this.width + tileSize, this.height + tileSize);
+    ctx.restore();
   }
 
   private drawSelectionBox(
@@ -691,14 +723,14 @@ export class CanvasEngine {
   private topHitElement(worldPt: Point): CanvasElement | null {
     const snap = this.snapshot;
     if (!snap) return null;
-    const candidates = new Set(this.spatialIndex.queryPoint(worldPt, 10 / snap.document.camera.zoom));
+    const candidates = new Set(this.spatialIndex.queryPoint(worldPt, 10 / snap.camera.zoom));
     const { zOrder, elements } = snap.document;
     for (let i = zOrder.length - 1; i >= 0; i -= 1) {
       const id = zOrder[i]!;
       if (!candidates.has(id)) continue;
       const el = elements[id];
       if (!el) continue;
-      if (hitTestElement(worldPt, el, snap.document.camera.zoom)) {
+      if (hitTestElement(worldPt, el, snap.camera.zoom)) {
         return el;
       }
     }
@@ -714,7 +746,7 @@ export class CanvasEngine {
   private handleDoubleClick = (e: MouseEvent): void => {
     const snap = this.snapshot;
     if (!snap) return;
-    const worldPt = screenToWorld(this.localPoint(e), snap.document.camera);
+    const worldPt = screenToWorld(this.localPoint(e), snap.camera);
     const hit = this.topHitElement(worldPt);
     if (!hit) return;
     if (hit.type === "text" || hit.type === "note") {
@@ -730,7 +762,7 @@ export class CanvasEngine {
     const snap = this.snapshot;
     if (!snap || !this.canvas) return;
     const screenPt = this.localPoint(e);
-    const worldPt = screenToWorld(screenPt, snap.document.camera);
+    const worldPt = screenToWorld(screenPt, snap.camera);
     const store = useCanvasStore.getState();
     const style = store.style;
 
@@ -739,7 +771,7 @@ export class CanvasEngine {
       this.interaction = {
         mode: "pan",
         startScreen: screenPt,
-        startCamera: { ...snap.document.camera },
+        startCamera: { ...snap.camera },
       };
       this.canvas.style.cursor = "grabbing";
       return;
@@ -849,11 +881,11 @@ export class CanvasEngine {
       const selEl = snap.document.elements[snap.selectedIds[0]!];
       if (selEl && selEl.type !== "stroke") {
         const b = getElementBounds(selEl);
-        const pad = 4 / snap.document.camera.zoom;
+        const pad = 4 / snap.camera.zoom;
         const handle = hitTestHandle(
           worldPt,
           { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 },
-          snap.document.camera.zoom
+          snap.camera.zoom
         );
         if (handle) {
           this.interaction = {
@@ -910,7 +942,7 @@ export class CanvasEngine {
     const snap = this.snapshot;
     if (!snap || !this.canvas) return;
     const screenPt = this.localPoint(e);
-    const worldPt = screenToWorld(screenPt, snap.document.camera);
+    const worldPt = screenToWorld(screenPt, snap.camera);
     const store = useCanvasStore.getState();
 
     if (this.interaction.mode === "pan") {
@@ -997,7 +1029,7 @@ export class CanvasEngine {
       const dx = worldPt.x - this.interaction.origin.x;
       const dy = worldPt.y - this.interaction.origin.y;
       const last = this.interaction.points[this.interaction.points.length - 1];
-      if (!last || Math.hypot(dx - last[0], dy - last[1]) >= 2 / snap.document.camera.zoom) {
+      if (!last || Math.hypot(dx - last[0], dy - last[1]) >= 2 / snap.camera.zoom) {
         this.interaction.points.push([dx, dy, e.pressure || 0.5]);
         this.scheduleRender();
       }
@@ -1125,7 +1157,10 @@ export class CanvasEngine {
       store.applyOps({ type: "upsert", element: stroke });
     } else if (mode.mode === "erase" && mode.pendingIds.size > 0) {
       const ids = Array.from(mode.pendingIds);
-      for (const id of ids) this.roughCache.delete(id);
+      for (const id of ids) {
+        this.roughCache.delete(id);
+        this.strokePathCache.delete(id);
+      }
       store.applyOps({ type: "delete", ids });
     } else if (mode.mode === "draw-shape" || mode.mode === "draw-connector") {
       if (mode.created) store.setTool("select");
@@ -1143,7 +1178,7 @@ export class CanvasEngine {
     if (!snap) return;
     e.preventDefault();
     const screenPt = this.localPoint(e);
-    const cam = snap.document.camera;
+    const cam = snap.camera;
     const store = useCanvasStore.getState();
 
     if (e.ctrlKey || e.metaKey) {
@@ -1198,7 +1233,10 @@ export class CanvasEngine {
     }
     if ((e.key === "Delete" || e.key === "Backspace") && snap.selectedIds.length > 0) {
       e.preventDefault();
-      for (const id of snap.selectedIds) this.roughCache.delete(id);
+      for (const id of snap.selectedIds) {
+        this.roughCache.delete(id);
+        this.strokePathCache.delete(id);
+      }
       store.applyOps({ type: "delete", ids: [...snap.selectedIds] });
       return;
     }

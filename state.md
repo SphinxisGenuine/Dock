@@ -23,10 +23,10 @@
 
 ## 2. Current Snapshot
 
-- **Project phase:** Post-v1 hardening (`T-11` BE security done, `T-12` FE perf in progress).
-- **Completed tickets:** `12 / 13`
-- **In progress:** `T-12` (`[FRONTEND]`) — Agent Session 1
-- **Next ready ticket(s):** None (final hardening ticket in progress)
+- **Project phase:** Hardening complete (`T-00` through `T-12` done & committed).
+- **Completed tickets:** `13 / 13`
+- **In progress:** None
+- **Next ready ticket(s):** None — ready for manual browser QA or medium/low audit follow-ups.
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -52,7 +52,7 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-09` | `[FRONTEND]` | PDF cards, cover gen & book reader (tab + floating panel) | `T-02`, `T-05`, `T-07` | `DONE` | Agent Session 1 | `typecheck`, `test` (30/30), `build` | `SPEC.md` §§ 4, 5.1, 5.4, 6, 7 |
 | `T-10` | `[FRONTEND]` | `Ctrl+K` search palette, minimap & 1,000-item perf pass | `T-06`, `T-08`, `T-09` | `DONE` | Agent Session 1 | `typecheck`, `test` (31/31), `build`, live server probe | `SPEC.md` §§ 5.5, 6, 10 |
 | `T-11` | `[BACKEND]` | High-priority security hardening (CSRF/Host/Origin + pinned-IP SSRF + IPv6 + body timeout + SVG block) | `T-03` | `DONE` | Agent Session 1 | `typecheck`, `test` (32/32), `build:server` | `SPEC.md` § 7 |
-| `T-12` | `[FRONTEND]` | High-priority perf fixes (diff undo/redo, decoupled camera, minimap offscreen cache, dot-grid pattern, stroke `Path2D` cache) | `T-10` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` § 6 |
+| `T-12` | `[FRONTEND]` | High-priority perf fixes (diff undo/redo, decoupled camera, minimap offscreen cache, dot-grid pattern, stroke `Path2D` cache) | `T-10` | `DONE` | Agent Session 1 | `typecheck`, `test` (34/34), `build` | `SPEC.md` § 6 |
 
 > **Parallelism note:** Once `T-01` is `DONE`, `T-02` (`[BACKEND]`) and `T-04` (`[FRONTEND]`) can run in parallel. Once `T-02` & `T-05` are `DONE`, `T-03`, `T-06`, and `T-07` can run in parallel. Once `T-03` & `T-07` are `DONE`, `T-08` and `T-09` can run in parallel.
 
@@ -154,3 +154,7 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 - **Changes:** Added `Host`, `Origin`, `Sec-Fetch-Site`, and `Content-Type: application/json` guards in `server/index.ts` (blocks DNS-rebinding & simple-request CSRF). Hardened `server/linkPreview.ts` with full IPv6 expansion (blocks hex `::ffff:7f00:1`, `::127.0.0.1`, NAT64 `64:ff9b::`, 6to4 `2002::`, and remaining reserved IPv4 ranges), pinned-IP `http`/`https` requests eliminating DNS-rebinding TOCTOU, timeout held through full body read, and remote SVG rejection. Added regression tests in `tests/linkPreview.test.ts` and `tests/workspace.test.ts`.
 - **Verification:** `npm run typecheck` (passed), `npm test` (10/10 files, 32/32 passed), `npm run build:server` (`dist-server/index.js` 48.6kb).
 - **Next ticket:** `T-12` `[FRONTEND]` (high-priority performance fixes).
+
+### 2026-12-20 — `T-12` `[FRONTEND]` Completed (High-Priority Performance Fixes)
+- **Changes:** Replaced full-map Undo/Redo snapshots with diff-based `HistoryEntry` (only touched element IDs + optional `zOrder` diff) in `src/store/canvasStore.ts`. Decoupled `camera` from `document` with `1500ms` camera save debounce and imperative `CanvasViewport` transform subscription (zero React overlay re-renders on pan/zoom). Rewrote `src/canvas/Minimap.tsx` with single-size backing canvas + cached offscreen elements bitmap. Replaced `CanvasEngine.drawDotGrid` nested `fillRect` loop with cached `CanvasPattern` tile and added memoized `Path2D` cache for `perfect-freehand` strokes. Added 2 regression tests in `tests/canvasStore.test.ts`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (10/10 files, 34/34 passed), `npm run build` (`dist/` 9.94s + `dist-server/index.js` 48.6kb).

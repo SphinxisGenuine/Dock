@@ -48,14 +48,17 @@ export interface ApplyOpsOptions {
   save?: boolean;
 }
 
-interface HistorySnapshot {
-  elements: Record<string, CanvasElement>;
-  zOrder: string[];
+interface HistoryEntry {
+  beforeElements: Record<string, CanvasElement | undefined>;
+  afterElements: Record<string, CanvasElement | undefined>;
+  beforeZOrder?: string[];
+  afterZOrder?: string[];
   coalesceKey?: string;
 }
 
 const MAX_HISTORY = 100;
 const SAVE_DEBOUNCE_MS = 400;
+const CAMERA_SAVE_DEBOUNCE_MS = 1500;
 const THEME_STORAGE_KEY = "parking.theme";
 
 function loadInitialTheme(): ThemeMode {
@@ -76,12 +79,16 @@ function defaultNoteColorForTheme(theme: ThemeMode): string {
   return theme === "dark" ? "#2d2a1e" : "#fff7cc";
 }
 
-function cloneElements(map: Record<string, CanvasElement>): Record<string, CanvasElement> {
-  const copy: Record<string, CanvasElement> = {};
-  for (const [k, v] of Object.entries(map)) {
-    copy[k] = { ...v };
+function applyElementDiff(
+  elements: Record<string, CanvasElement>,
+  diff: Record<string, CanvasElement | undefined>
+): Record<string, CanvasElement> {
+  const next = { ...elements };
+  for (const [id, value] of Object.entries(diff)) {
+    if (value === undefined) delete next[id];
+    else next[id] = value;
   }
-  return copy;
+  return next;
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -94,6 +101,7 @@ export interface CanvasStoreState {
   folderPath: string;
   folderLabel: string;
   document: CanvasDocument | null;
+  camera: CameraState;
 
   theme: ThemeMode;
   saveStatus: SaveStatus;
@@ -104,8 +112,8 @@ export interface CanvasStoreState {
   editingId: string | null;
   style: StyleState;
 
-  past: HistorySnapshot[];
-  future: HistorySnapshot[];
+  past: HistoryEntry[];
+  future: HistoryEntry[];
 
   // Actions
   load: () => Promise<void>;
@@ -127,12 +135,12 @@ export interface CanvasStoreState {
   flushSave: () => Promise<void>;
 }
 
-function scheduleSave(get: () => CanvasStoreState): void {
+function scheduleSave(get: () => CanvasStoreState, delayMs = SAVE_DEBOUNCE_MS): void {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
     void get().flushSave();
-  }, SAVE_DEBOUNCE_MS);
+  }, delayMs);
 }
 
 const initialTheme = typeof window !== "undefined" ? loadInitialTheme() : "light";
@@ -143,6 +151,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   folderPath: "",
   folderLabel: "",
   document: null,
+  camera: { x: 0, y: 0, zoom: 1 },
 
   theme: initialTheme,
   saveStatus: "idle",
@@ -172,6 +181,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         folderPath: res.folderPath,
         folderLabel: res.label,
         document: res.document,
+        camera: res.document.camera,
         selectedIds: [],
         editingId: null,
         past: [],
@@ -200,6 +210,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       folderPath: res.folderPath,
       folderLabel: res.label,
       document: res.document,
+      camera: res.document.camera,
       selectedIds: [],
       editingId: null,
       past: [],
@@ -278,15 +289,10 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   setCamera(camera: CameraState) {
-    const doc = get().document;
-    if (!doc) return;
-    set({
-      document: {
-        ...doc,
-        camera,
-      },
-    });
-    scheduleSave(get);
+    if (!get().document) return;
+    // Update camera separately so pan/zoom never clones document or re-renders overlays
+    set({ camera });
+    scheduleSave(get, CAMERA_SAVE_DEBOUNCE_MS);
   },
 
   updatePreferences(patch: Partial<CanvasPreferences>) {
@@ -336,12 +342,15 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     let nextAssets = doc.assets;
     let nextSelected = state.selectedIds;
     let mutated = false;
+    let zChanged = false;
+    const touchedIds = new Set<string>();
 
     const ensureElementsCopy = () => {
       if (nextElements === doc.elements) nextElements = { ...doc.elements };
     };
     const ensureZCopy = () => {
       if (nextZOrder === doc.zOrder) nextZOrder = [...doc.zOrder];
+      zChanged = true;
     };
     const ensureAssetsCopy = () => {
       if (nextAssets === doc.assets) nextAssets = { ...doc.assets };
@@ -352,6 +361,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         ensureElementsCopy();
         const exists = nextElements[op.element.id] !== undefined;
         nextElements[op.element.id] = op.element;
+        touchedIds.add(op.element.id);
         if (!exists) {
           ensureZCopy();
           nextZOrder.push(op.element.id);
@@ -370,6 +380,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           ...op.patch,
           updatedAt: new Date().toISOString(),
         } as CanvasElement;
+        touchedIds.add(op.id);
         mutated = true;
       } else if (op.type === "delete") {
         if (op.ids.length === 0) continue;
@@ -379,6 +390,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           if (nextElements[id]) {
             ensureElementsCopy();
             delete nextElements[id];
+            touchedIds.add(id);
             removedAny = true;
           }
         }
@@ -390,6 +402,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         }
       } else if (op.type === "reorder") {
         nextZOrder = [...op.zOrder];
+        zChanged = true;
         mutated = true;
       } else if (op.type === "addAsset") {
         ensureAssetsCopy();
@@ -402,16 +415,39 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
     let nextPast = state.past;
     let nextFuture = state.future;
-    if (recordHistory) {
+    if (recordHistory && (touchedIds.size > 0 || zChanged)) {
       const top = state.past[state.past.length - 1];
       const shouldCoalesce = Boolean(opts.coalesceKey && top?.coalesceKey === opts.coalesceKey);
-      if (!shouldCoalesce) {
-        const snapshot: HistorySnapshot = {
-          elements: cloneElements(doc.elements),
-          zOrder: [...doc.zOrder],
+      if (shouldCoalesce && top) {
+        const mergedBefore = { ...top.beforeElements };
+        const mergedAfter = { ...top.afterElements };
+        for (const id of touchedIds) {
+          if (!(id in mergedBefore)) mergedBefore[id] = doc.elements[id];
+          mergedAfter[id] = nextElements[id];
+        }
+        const updatedEntry: HistoryEntry = {
+          beforeElements: mergedBefore,
+          afterElements: mergedAfter,
+          beforeZOrder: top.beforeZOrder ?? (zChanged ? [...doc.zOrder] : undefined),
+          afterZOrder: zChanged ? [...nextZOrder] : top.afterZOrder,
           coalesceKey: opts.coalesceKey,
         };
-        nextPast = [...state.past.slice(-(MAX_HISTORY - 1)), snapshot];
+        nextPast = [...state.past.slice(0, -1), updatedEntry];
+      } else {
+        const beforeElements: Record<string, CanvasElement | undefined> = {};
+        const afterElements: Record<string, CanvasElement | undefined> = {};
+        for (const id of touchedIds) {
+          beforeElements[id] = doc.elements[id];
+          afterElements[id] = nextElements[id];
+        }
+        const entry: HistoryEntry = {
+          beforeElements,
+          afterElements,
+          beforeZOrder: zChanged ? [...doc.zOrder] : undefined,
+          afterZOrder: zChanged ? [...nextZOrder] : undefined,
+          coalesceKey: opts.coalesceKey,
+        };
+        nextPast = [...state.past.slice(-(MAX_HISTORY - 1)), entry];
       }
       nextFuture = [];
     }
@@ -459,23 +495,21 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const doc = state.document;
     if (!doc || state.past.length === 0) return;
 
-    const prev = state.past[state.past.length - 1]!;
-    const currentSnapshot: HistorySnapshot = {
-      elements: cloneElements(doc.elements),
-      zOrder: [...doc.zOrder],
-    };
+    const entry = state.past[state.past.length - 1]!;
+    const nextElements = applyElementDiff(doc.elements, entry.beforeElements);
+    const nextZOrder = entry.beforeZOrder ? [...entry.beforeZOrder] : doc.zOrder;
 
     set({
       document: {
         ...doc,
         updatedAt: new Date().toISOString(),
-        elements: cloneElements(prev.elements),
-        zOrder: [...prev.zOrder],
+        elements: nextElements,
+        zOrder: nextZOrder,
       },
-      selectedIds: state.selectedIds.filter((id) => Boolean(prev.elements[id])),
+      selectedIds: state.selectedIds.filter((id) => Boolean(nextElements[id])),
       editingId: null,
       past: state.past.slice(0, -1),
-      future: [currentSnapshot, ...state.future].slice(0, MAX_HISTORY),
+      future: [entry, ...state.future].slice(0, MAX_HISTORY),
       saveStatus: "saving",
     });
     scheduleSave(get);
@@ -486,22 +520,20 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const doc = state.document;
     if (!doc || state.future.length === 0) return;
 
-    const next = state.future[0]!;
-    const currentSnapshot: HistorySnapshot = {
-      elements: cloneElements(doc.elements),
-      zOrder: [...doc.zOrder],
-    };
+    const entry = state.future[0]!;
+    const nextElements = applyElementDiff(doc.elements, entry.afterElements);
+    const nextZOrder = entry.afterZOrder ? [...entry.afterZOrder] : doc.zOrder;
 
     set({
       document: {
         ...doc,
         updatedAt: new Date().toISOString(),
-        elements: cloneElements(next.elements),
-        zOrder: [...next.zOrder],
+        elements: nextElements,
+        zOrder: nextZOrder,
       },
-      selectedIds: state.selectedIds.filter((id) => Boolean(next.elements[id])),
+      selectedIds: state.selectedIds.filter((id) => Boolean(nextElements[id])),
       editingId: null,
-      past: [...state.past, currentSnapshot].slice(-MAX_HISTORY),
+      past: [...state.past, entry].slice(-MAX_HISTORY),
       future: state.future.slice(1),
       saveStatus: "saving",
     });
@@ -513,7 +545,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    const doc = get().document;
+    const { document: doc, camera } = get();
     if (!doc) return;
 
     if (saveInFlight) {
@@ -521,13 +553,15 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       return;
     }
 
+    const payload: CanvasDocument =
+      doc.camera === camera ? doc : { ...doc, camera };
+
     saveInFlight = true;
     set({ saveStatus: "saving", saveError: null });
 
     try {
-      const res = await api.saveCanvas(doc);
-      // Only update timestamp if document wasn't edited further during save
-      if (get().document === doc) {
+      const res = await api.saveCanvas(payload);
+      if (get().document === doc && get().camera === camera) {
         set({ saveStatus: "saved", saveError: null, folderLabel: res.label });
       }
     } catch (err) {

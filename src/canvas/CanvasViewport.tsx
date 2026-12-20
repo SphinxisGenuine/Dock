@@ -12,6 +12,8 @@ interface CanvasViewportProps {
 export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayLayerRef = useRef<HTMLDivElement | null>(null);
+  const zoomBtnRef = useRef<HTMLButtonElement | null>(null);
   const [visibleIds, setVisibleIds] = useState<string[]>([]);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
@@ -30,14 +32,48 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
 
   useEffect(() => {
     if (!document) return;
+    const cam = useCanvasStore.getState().camera;
     engine.sync({
       document,
+      camera: cam,
       selectedIds,
       theme,
       activeTool,
       editingId,
     });
+    if (overlayLayerRef.current) {
+      overlayLayerRef.current.style.transform = `scale(${cam.zoom}) translate(${-cam.x}px, ${-cam.y}px)`;
+    }
+    if (zoomBtnRef.current) {
+      zoomBtnRef.current.textContent = `${Math.round(cam.zoom * 100)}%`;
+    }
   }, [engine, document, selectedIds, theme, activeTool, editingId]);
+
+  // Subscribe to camera imperatively so pan/zoom never re-renders overlay React nodes
+  useEffect(() => {
+    const syncCamera = (cam: { x: number; y: number; zoom: number }) => {
+      const state = useCanvasStore.getState();
+      if (state.document) {
+        engine.sync({
+          document: state.document,
+          camera: cam,
+          selectedIds: state.selectedIds,
+          theme: state.theme,
+          activeTool: state.activeTool,
+          editingId: state.editingId,
+        });
+      }
+      if (overlayLayerRef.current) {
+        overlayLayerRef.current.style.transform = `scale(${cam.zoom}) translate(${-cam.x}px, ${-cam.y}px)`;
+      }
+      if (zoomBtnRef.current) {
+        zoomBtnRef.current.textContent = `${Math.round(cam.zoom * 100)}%`;
+      }
+    };
+    return useCanvasStore.subscribe((state, prev) => {
+      if (state.camera !== prev.camera) syncCamera(state.camera);
+    });
+  }, [engine]);
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -54,8 +90,8 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
     return () => window.removeEventListener("paste", onPaste);
   }, [engine]);
 
-  const cam = document?.camera ?? { x: 0, y: 0, zoom: 1 };
-  const zoomPct = Math.round(cam.zoom * 100);
+  const initialCam = useCanvasStore.getState().camera;
+  const zoomPct = Math.round(initialCam.zoom * 100);
 
   return (
     <div
@@ -104,12 +140,13 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
           }}
         >
           <div
+            ref={overlayLayerRef}
             style={{
               position: "absolute",
               top: 0,
               left: 0,
               transformOrigin: "0 0",
-              transform: `scale(${cam.zoom}) translate(${-cam.x}px, ${-cam.y}px)`,
+              transform: `scale(${initialCam.zoom}) translate(${-initialCam.x}px, ${-initialCam.y}px)`,
               willChange: "transform",
             }}
           >
@@ -143,6 +180,7 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
       {children}
 
       <button
+        ref={zoomBtnRef}
         onClick={() => engine.resetZoom()}
         title="Reset zoom (Shift+0) · Fit all (Shift+1)"
         style={{
