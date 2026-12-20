@@ -144,4 +144,48 @@ describe("WorkspaceManager", () => {
     const recent = await recentRes.json();
     expect(recent.recentFolders).toHaveLength(2);
   });
+
+  it("blocks DNS-rebinding Host headers, cross-origin CSRF, and text/plain JSON posts", async () => {
+    const root = await makeTempDir("parking-csrf-");
+    const { app, workspace } = createApp({
+      configPath: path.join(root, "config.json"),
+      defaultDir: path.join(root, "BoardA"),
+    });
+    await workspace.initWorkspace();
+
+    const evilHost = await app.request("/api/canvas", {
+      headers: { host: "evil.example.com:4310" },
+    });
+    expect(evilHost.status).toBe(403);
+
+    const evilOrigin = await app.request("/api/folders/open", {
+      method: "POST",
+      headers: {
+        origin: "https://evil.example.com",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ path: path.join(root, "Hijack") }),
+    });
+    expect(evilOrigin.status).toBe(403);
+
+    const crossSite = await app.request("/api/assets", {
+      method: "POST",
+      headers: { "sec-fetch-site": "cross-site" },
+      body: new FormData(),
+    });
+    expect(crossSite.status).toBe(403);
+
+    const textPlainJson = await app.request("/api/folders/open", {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: JSON.stringify({ path: path.join(root, "Hijack") }),
+    });
+    expect(textPlainJson.status).toBe(415);
+
+    // Legitimate localhost origin + application/json succeeds
+    const okRes = await app.request("/api/canvas", {
+      headers: { host: "127.0.0.1:4310", origin: "http://127.0.0.1:4310" },
+    });
+    expect(okRes.status).toBe(200);
+  });
 });

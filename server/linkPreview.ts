@@ -1,4 +1,6 @@
 import { promises as dns } from "node:dns";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import type {
   LinkPlatform,
@@ -31,36 +33,111 @@ function stripWww(hostname: string): string {
   return hostname.toLowerCase().replace(/^www\./, "");
 }
 
-export function isPrivateOrReservedIp(ip: string): boolean {
-  const normalized = ip.trim().toLowerCase();
-
-  // Unwrap IPv4-mapped IPv6 addresses like ::ffff:127.0.0.1
-  const v4Mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(normalized);
-  if (v4Mapped) {
-    return isPrivateOrReservedIp(v4Mapped[1]!);
+function expandIpv6(ip: string): number[] | null {
+  const normalized = ip.trim().toLowerCase().split("%")[0] ?? "";
+  // Handle trailing dotted IPv4 inside IPv6 (e.g. ::ffff:127.0.0.1 or 64:ff9b::127.0.0.1)
+  const v4TailMatch = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(normalized);
+  let work = normalized;
+  if (v4TailMatch) {
+    const octets = v4TailMatch[2]!.split(".").map((n) => Number.parseInt(n, 10));
+    if (octets.length !== 4 || octets.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    work = `${v4TailMatch[1]}${hi}:${lo}`;
   }
 
+  const halves = work.split("::");
+  if (halves.length > 2) return null;
+
+  const parseGroups = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const out: number[] = [];
+    for (const t of tokens) {
+      if (!/^[0-9a-f]{1,4}$/.test(t)) return null;
+      out.push(Number.parseInt(t, 16));
+    }
+    return out;
+  };
+
+  if (halves.length === 1) {
+    const groups = parseGroups(halves[0]!);
+    return groups && groups.length === 8 ? groups : null;
+  }
+
+  const left = parseGroups(halves[0]!);
+  const right = parseGroups(halves[1]!);
+  if (!left || !right || left.length + right.length > 8) return null;
+  const missing = 8 - (left.length + right.length);
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function isPrivateIpv4Octets(a: number, b: number, c: number): boolean {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a === 169 && b === 254) return true; // Link-local
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // 192.0.0.0/24 & TEST-NET-1
+  if (a === 192 && b === 168) return true; // RFC1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+}
+
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, "");
   const version = net.isIP(normalized);
+
   if (version === 4) {
     const parts = normalized.split(".").map((p) => Number.parseInt(p, 10));
-    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return true;
-    const [a, b] = parts as [number, number, number, number];
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    if (a >= 224) return true; // Multicast & reserved
-    return false;
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    return isPrivateIpv4Octets(parts[0]!, parts[1]!, parts[2]!);
   }
 
   if (version === 6) {
-    if (normalized === "::" || normalized === "::1") return true;
-    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true; // ULA
-    if (normalized.startsWith("fe8") || normalized.startsWith("fe9") || normalized.startsWith("fea") || normalized.startsWith("feb")) {
-      return true; // Link-local fe80::/10
+    const groups = expandIpv6(normalized);
+    if (!groups) return true;
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    // Unspecified :: or loopback ::1
+    const allZeroPrefix = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+    if (allZeroPrefix && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) return true;
+    // IPv4-compatible IPv6 ::a.b.c.d
+    if (allZeroPrefix && g5 === 0) {
+      return isPrivateIpv4Octets((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff);
     }
-    if (normalized.startsWith("ff")) return true; // Multicast
+    // IPv4-mapped IPv6 ::ffff:a.b.c.d (both dotted and hex form ::ffff:7f00:1)
+    if (allZeroPrefix && g5 === 0xffff) {
+      return isPrivateIpv4Octets((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff);
+    }
+    // NAT64 well-known prefix 64:ff9b::/96
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+      return true;
+    }
+    // 6to4 2002::/16 (embeds IPv4 in g1..g2)
+    if (g0 === 0x2002) {
+      return isPrivateIpv4Octets((g1 >> 8) & 0xff, g1 & 0xff, (g2 >> 8) & 0xff);
+    }
+    // ULA fc00::/7
+    if ((g0 & 0xfe00) === 0xfc00) return true;
+    // Link-local fe80::/10
+    if ((g0 & 0xffc0) === 0xfe80) return true;
+    // Multicast ff00::/8
+    if ((g0 & 0xff00) === 0xff00) return true;
     return false;
   }
 
@@ -241,19 +318,21 @@ async function readBodyCapped(response: Response, maxBytes: number): Promise<Buf
 }
 
 export class LinkPreviewService {
-  private readonly fetchFn: typeof fetch;
+  private readonly customFetchFn?: typeof fetch;
   private readonly lookupFn: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 
   constructor(
     private readonly assets: AssetStore,
     deps: LinkPreviewDeps = {}
   ) {
-    this.fetchFn = deps.fetchFn ?? fetch;
+    this.customFetchFn = deps.fetchFn;
     this.lookupFn =
       deps.lookupFn ?? ((hostname: string) => dns.lookup(hostname, { all: true }));
   }
 
-  private async assertSafeUrl(rawUrl: string): Promise<URL> {
+  private async resolveAndAssertSafe(
+    rawUrl: string
+  ): Promise<{ parsed: URL; pinnedIp: string; pinnedFamily: 4 | 6 }> {
     let parsed: URL;
     try {
       parsed = new URL(rawUrl);
@@ -270,11 +349,12 @@ export class LinkPreviewService {
     }
 
     const cleanHost = hostname.replace(/^\[|\]$/g, "");
-    if (net.isIP(cleanHost)) {
+    const ipVersion = net.isIP(cleanHost);
+    if (ipVersion === 4 || ipVersion === 6) {
       if (isPrivateOrReservedIp(cleanHost)) {
         throw new WorkspaceError("Blocked private or loopback IP", 400, "SSRF_BLOCKED");
       }
-      return parsed;
+      return { parsed, pinnedIp: cleanHost, pinnedFamily: ipVersion };
     }
 
     let records: Array<{ address: string; family: number }>;
@@ -293,30 +373,126 @@ export class LinkPreviewService {
       }
     }
 
-    return parsed;
+    const chosen = records[0]!;
+    const family: 4 | 6 = chosen.family === 6 || net.isIP(chosen.address) === 6 ? 6 : 4;
+    return { parsed, pinnedIp: chosen.address, pinnedFamily: family };
   }
 
-  private async safeFetch(rawUrl: string, accept: string): Promise<Response> {
-    let currentUrl = rawUrl;
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      await this.assertSafeUrl(currentUrl);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-      let res: Response;
-      try {
-        res = await this.fetchFn(currentUrl, {
+  private pinnedHttpGet(
+    url: URL,
+    pinnedIp: string,
+    pinnedFamily: 4 | 6,
+    accept: string,
+    maxBytes: number
+  ): Promise<{
+    status: number;
+    headers: Headers;
+    body: Buffer;
+  }> {
+    return new Promise((resolve, reject) => {
+      const mod = url.protocol === "https:" ? https : http;
+      const req = mod.request(
+        {
+          protocol: url.protocol,
+          hostname: url.hostname,
+          port: url.port || undefined,
+          path: `${url.pathname}${url.search}`,
           method: "GET",
-          redirect: "manual",
-          signal: controller.signal,
+          servername: url.protocol === "https:" ? url.hostname : undefined,
           headers: {
             "User-Agent": USER_AGENT,
             Accept: accept,
+            Host: url.host,
           },
-        });
-      } finally {
+          // Pin the exact pre-validated IP to prevent DNS rebinding TOCTOU
+          lookup: (_host, _opts, cb) => {
+            cb(null, pinnedIp, pinnedFamily);
+          },
+        },
+        (res) => {
+          const status = res.statusCode ?? 500;
+          const headers = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (typeof v === "string") headers.set(k, v);
+            else if (Array.isArray(v)) headers.set(k, v.join(", "));
+          }
+          if (status >= 300 && status < 400) {
+            res.resume();
+            clearTimeout(timer);
+            resolve({ status, headers, body: Buffer.alloc(0) });
+            return;
+          }
+          const chunks: Buffer[] = [];
+          let total = 0;
+          res.on("data", (chunk: Buffer) => {
+            total += chunk.byteLength;
+            if (total > maxBytes) {
+              clearTimeout(timer);
+              res.destroy();
+              req.destroy();
+              reject(new Error("Response exceeded size limit"));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on("end", () => {
+            clearTimeout(timer);
+            resolve({ status, headers, body: Buffer.concat(chunks, total) });
+          });
+          res.on("error", (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+        }
+      );
+
+      const timer = setTimeout(() => {
+        req.destroy(new Error("Request timeout"));
+      }, FETCH_TIMEOUT_MS);
+
+      req.on("error", (err) => {
         clearTimeout(timer);
+        reject(err);
+      });
+      req.end();
+    });
+  }
+
+  private async safeFetchBytes(
+    rawUrl: string,
+    accept: string,
+    maxBytes: number
+  ): Promise<{ ok: boolean; status: number; headers: Headers; body: Buffer }> {
+    let currentUrl = rawUrl;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      const { parsed, pinnedIp, pinnedFamily } = await this.resolveAndAssertSafe(currentUrl);
+
+      if (this.customFetchFn) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+        try {
+          const res = await this.customFetchFn(currentUrl, {
+            method: "GET",
+            redirect: "manual",
+            signal: controller.signal,
+            headers: { "User-Agent": USER_AGENT, Accept: accept },
+          });
+          if (res.status >= 300 && res.status < 400) {
+            const location = res.headers.get("location");
+            if (!location || hop === MAX_REDIRECTS) {
+              throw new Error("Too many redirects");
+            }
+            currentUrl = new URL(location, currentUrl).href;
+            continue;
+          }
+          const body = await readBodyCapped(res, maxBytes);
+          return { ok: res.ok, status: res.status, headers: res.headers, body };
+        } finally {
+          clearTimeout(timer);
+        }
       }
 
+      const res = await this.pinnedHttpGet(parsed, pinnedIp, pinnedFamily, accept, maxBytes);
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get("location");
         if (!location || hop === MAX_REDIRECTS) {
@@ -325,22 +501,21 @@ export class LinkPreviewService {
         currentUrl = new URL(location, currentUrl).href;
         continue;
       }
-
-      return res;
+      return { ok: res.status >= 200 && res.status < 300, ...res };
     }
     throw new Error("Redirect limit exceeded");
   }
 
   private async fetchAndCacheImage(imageUrl: string, hintName: string): Promise<string | undefined> {
     try {
-      const res = await this.safeFetch(imageUrl, "image/*,*/*;q=0.8");
+      const res = await this.safeFetchBytes(imageUrl, "image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5", MAX_IMAGE_BYTES);
       if (!res.ok) return undefined;
-      const contentType = res.headers.get("content-type") ?? "image/jpeg";
-      if (!contentType.toLowerCase().startsWith("image/")) return undefined;
-      const data = await readBodyCapped(res, MAX_IMAGE_BYTES);
-      if (data.byteLength === 0) return undefined;
+      const contentType = (res.headers.get("content-type") ?? "image/jpeg").toLowerCase();
+      // Reject SVGs from remote sites to prevent stored XSS when served locally
+      if (!contentType.startsWith("image/") || contentType.includes("svg")) return undefined;
+      if (res.body.byteLength === 0) return undefined;
       const meta = await this.assets.saveAsset({
-        data,
+        data: res.body,
         originalName: hintName,
         mimeType: contentType,
       });
@@ -366,10 +541,9 @@ export class LinkPreviewService {
     let remoteThumb: string | undefined;
 
     try {
-      const res = await this.safeFetch(oembedUrl, "application/json");
+      const res = await this.safeFetchBytes(oembedUrl, "application/json", MAX_TEXT_BYTES);
       if (res.ok) {
-        const raw = await readBodyCapped(res, MAX_TEXT_BYTES);
-        const data = JSON.parse(raw.toString("utf8")) as {
+        const data = JSON.parse(res.body.toString("utf8")) as {
           title?: string;
           author_name?: string;
           thumbnail_url?: string;
@@ -416,10 +590,9 @@ export class LinkPreviewService {
 
     try {
       const oembedUrl = `https://publish.twitter.com/oembed?omit_script=true&url=${encodeURIComponent(parsed.normalizedUrl)}`;
-      const res = await this.safeFetch(oembedUrl, "application/json");
+      const res = await this.safeFetchBytes(oembedUrl, "application/json", MAX_TEXT_BYTES);
       if (!res.ok) return base;
-      const raw = await readBodyCapped(res, MAX_TEXT_BYTES);
-      const data = JSON.parse(raw.toString("utf8")) as {
+      const data = JSON.parse(res.body.toString("utf8")) as {
         author_name?: string;
         html?: string;
       };
@@ -447,14 +620,17 @@ export class LinkPreviewService {
     };
 
     try {
-      const res = await this.safeFetch(parsed.normalizedUrl, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5");
+      const res = await this.safeFetchBytes(
+        parsed.normalizedUrl,
+        "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+        MAX_TEXT_BYTES
+      );
       if (!res.ok) return base;
       const contentType = res.headers.get("content-type") ?? "";
       if (!contentType.toLowerCase().includes("html") && !contentType.toLowerCase().includes("xml")) {
         return base;
       }
-      const raw = await readBodyCapped(res, MAX_TEXT_BYTES);
-      const html = raw.toString("utf8");
+      const html = res.body.toString("utf8");
 
       const title =
         extractMetaTag(html, "og:title") ??
@@ -503,7 +679,7 @@ export class LinkPreviewService {
 
     // Block SSRF targets on the user-supplied URL itself immediately
     try {
-      await this.assertSafeUrl(parsed.normalizedUrl);
+      await this.resolveAndAssertSafe(parsed.normalizedUrl);
     } catch (err) {
       if (err instanceof WorkspaceError && err.code === "SSRF_BLOCKED") {
         throw err;

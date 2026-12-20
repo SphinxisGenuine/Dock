@@ -63,15 +63,22 @@ describe("parseLinkUrl & SSRF checks", () => {
     expect(gen.subtitle).toBe("example.com");
   });
 
-  it("blocks private, loopback, link-local, and IPv4-mapped IPv6 addresses", () => {
+  it("blocks private, loopback, link-local, hex IPv4-mapped IPv6, NAT64, and 6to4 addresses", () => {
     expect(isPrivateOrReservedIp("127.0.0.1")).toBe(true);
     expect(isPrivateOrReservedIp("10.0.0.5")).toBe(true);
     expect(isPrivateOrReservedIp("172.16.4.1")).toBe(true);
     expect(isPrivateOrReservedIp("192.168.1.2")).toBe(true);
     expect(isPrivateOrReservedIp("169.254.169.254")).toBe(true);
+    expect(isPrivateOrReservedIp("192.0.2.1")).toBe(true);
+    expect(isPrivateOrReservedIp("198.18.0.1")).toBe(true);
     expect(isPrivateOrReservedIp("::1")).toBe(true);
     expect(isPrivateOrReservedIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("::ffff:7f00:1")).toBe(true);
+    expect(isPrivateOrReservedIp("::127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("64:ff9b::127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("2002:7f00:0001::")).toBe(true);
     expect(isPrivateOrReservedIp("93.184.216.34")).toBe(false);
+    expect(isPrivateOrReservedIp("2606:2800:220:1:248:1893:25c8:1946")).toBe(false);
   });
 });
 

@@ -20,6 +20,35 @@ import type {
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_PORT = 4310;
 
+const ALLOWED_LOCAL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1"]);
+
+function isAllowedHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return true; // In-process app.request() tests omit Host
+  const trimmed = hostHeader.trim().toLowerCase();
+  // Match ipv6 bracketed [::1]:port or hostname:port
+  let hostname: string;
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx === -1) return false;
+    hostname = trimmed.slice(1, closeIdx);
+  } else {
+    hostname = trimmed.split(":")[0] ?? "";
+  }
+  return ALLOWED_LOCAL_HOSTNAMES.has(hostname);
+}
+
+function isAllowedOriginHeader(originHeader: string | undefined): boolean {
+  if (!originHeader) return true; // Same-origin non-fetch or direct local CLI/tests
+  try {
+    const parsed = new URL(originHeader);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return ALLOWED_LOCAL_HOSTNAMES.has(host);
+  } catch {
+    return false;
+  }
+}
+
 export interface CreateAppOptions extends WorkspaceOptions {
   workspace?: WorkspaceManager;
   assets?: AssetStore;
@@ -44,6 +73,48 @@ export function createApp(options: CreateAppOptions = {}): {
   const app = new Hono();
 
   app.use("*", async (c, next) => {
+    const host = c.req.header("host");
+    if (!isAllowedHostHeader(host)) {
+      const body: ApiErrorResponse = { error: "Forbidden host header", code: "INVALID_HOST" };
+      return c.json(body, 403);
+    }
+
+    const reqPath = c.req.path;
+    const method = c.req.method.toUpperCase();
+    const isMutatingApi =
+      reqPath.startsWith("/api/") &&
+      (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE");
+
+    if (isMutatingApi) {
+      const origin = c.req.header("origin");
+      if (!isAllowedOriginHeader(origin)) {
+        const body: ApiErrorResponse = { error: "Cross-origin request blocked", code: "CSRF_BLOCKED" };
+        return c.json(body, 403);
+      }
+
+      const fetchSite = c.req.header("sec-fetch-site");
+      if (fetchSite === "cross-site") {
+        const body: ApiErrorResponse = { error: "Cross-site request blocked", code: "CSRF_BLOCKED" };
+        return c.json(body, 403);
+      }
+
+      // Require application/json on JSON endpoints to defeat simple-request form/text-plain CSRF
+      const isJsonRoute =
+        reqPath === "/api/canvas" ||
+        reqPath === "/api/folders/open" ||
+        reqPath === "/api/links/preview";
+      if (isJsonRoute) {
+        const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+        if (!contentType.startsWith("application/json")) {
+          const body: ApiErrorResponse = {
+            error: "Content-Type must be application/json",
+            code: "INVALID_CONTENT_TYPE",
+          };
+          return c.json(body, 415);
+        }
+      }
+    }
+
     await next();
     c.header("X-Content-Type-Options", "nosniff");
   });
@@ -51,7 +122,7 @@ export function createApp(options: CreateAppOptions = {}): {
   app.onError((err, c) => {
     if (err instanceof WorkspaceError) {
       const body: ApiErrorResponse = { error: err.message, code: err.code };
-      return c.json(body, err.status as 400 | 404 | 416 | 500);
+      return c.json(body, err.status as 400 | 403 | 404 | 415 | 416 | 500);
     }
     console.error("Unhandled server error:", err);
     const body: ApiErrorResponse = { error: "Internal server error" };
