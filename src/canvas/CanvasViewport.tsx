@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useCanvasStore } from "../store/canvasStore";
 import { CanvasEngine } from "./CanvasEngine";
+import { ingestDrop, ingestPaste } from "./ingestion";
 
 interface CanvasViewportProps {
   engine: CanvasEngine;
@@ -9,8 +10,10 @@ interface CanvasViewportProps {
 }
 
 export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewportProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [visibleIds, setVisibleIds] = useState<string[]>([]);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
 
   const document = useCanvasStore((s) => s.document);
   const selectedIds = useCanvasStore((s) => s.selectedIds);
@@ -36,11 +39,43 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
     });
   }, [engine, document, selectedIds, theme, activeTool, editingId]);
 
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      ) {
+        return;
+      }
+      ingestPaste(e, engine.getViewportCenterWorld());
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [engine]);
+
   const cam = document?.camera ?? { x: 0, y: 0, zoom: 1 };
   const zoomPct = Math.round(cam.zoom * 100);
 
   return (
     <div
+      ref={containerRef}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDraggingOver) setIsDraggingOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingOver(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingOver(false);
+        const rect = containerRef.current?.getBoundingClientRect();
+        const screenPt = rect
+          ? { x: e.clientX - rect.left, y: e.clientY - rect.top }
+          : { x: 0, y: 0 };
+        ingestDrop(e.nativeEvent, engine.screenToWorld(screenPt));
+      }}
       style={{
         position: "relative",
         width: "100%",
@@ -80,6 +115,28 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
           >
             {renderOverlay(visibleIds)}
           </div>
+        </div>
+      )}
+
+      {isDraggingOver && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 12,
+            borderRadius: 16,
+            border: "2px dashed var(--accent)",
+            background: "rgba(37, 99, 235, 0.06)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            pointerEvents: "none",
+            zIndex: 50,
+            fontSize: 15,
+            fontWeight: 600,
+            color: "var(--accent)",
+          }}
+        >
+          Drop links, images, PDFs, or files onto canvas
         </div>
       )}
 

@@ -29,6 +29,7 @@ import {
   type Rect,
 } from "../lib/geometry";
 import { useCanvasStore, type ThemeMode, type ToolId } from "../store/canvasStore";
+import { ImageCache } from "./imageCache";
 import { RoughDrawableCache } from "./roughCache";
 import { SpatialIndex } from "./spatialIndex";
 
@@ -129,6 +130,7 @@ export class CanvasEngine {
 
   private readonly spatialIndex = new SpatialIndex();
   private readonly roughCache = new RoughDrawableCache();
+  readonly imageCache = new ImageCache();
   private snapshot: CanvasSnapshot | null = null;
   private visibleIds: string[] = [];
   private visibleKey = "";
@@ -139,16 +141,18 @@ export class CanvasEngine {
 
   private onVisibleChange: ((ids: string[]) => void) | null = null;
 
-  // Extension hooks populated by later slices (T-07, T-08, T-09)
+  // Extension hooks populated by later slices (T-08, T-09)
   renderElementHook:
     | ((ctx: CanvasRenderingContext2D, el: CanvasElement, theme: ThemeMode, zoom: number) => boolean)
     | null = null;
+  onActivateElement: ((el: CanvasElement) => void) | null = null;
 
   mount(canvasEl: HTMLCanvasElement, onVisibleChange?: (ids: string[]) => void): void {
     this.canvas = canvasEl;
     this.ctx = canvasEl.getContext("2d");
     this.roughCanvas = rough.canvas(canvasEl);
     this.onVisibleChange = onVisibleChange ?? null;
+    this.imageCache.setOnLoad(() => this.scheduleRender());
 
     this.resize();
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -369,8 +373,10 @@ export class CanvasEngine {
         this.drawStroke(ctx, el);
       } else if (el.type === "text") {
         if (el.id !== editingId) this.drawText(ctx, el);
-      } else if (el.type === "note") {
-        // Note cards are rendered crisply by NoteCardOverlay
+      } else if (el.type === "image") {
+        this.drawImage(ctx, el, theme, cam.zoom);
+      } else if (el.type === "note" || el.type === "file") {
+        // Rendered cleanly by virtualized DOM overlays
       } else {
         this.drawFallbackElement(ctx, el, theme);
       }
@@ -555,6 +561,38 @@ export class CanvasEngine {
     ctx.restore();
   }
 
+  private drawImage(
+    ctx: CanvasRenderingContext2D,
+    el: Extract<CanvasElement, { type: "image" }>,
+    theme: ThemeMode,
+    zoom: number
+  ): void {
+    const renderedWidth = Math.abs(el.width) * zoom;
+    const tier = this.imageCache.pickTier(renderedWidth);
+    const img = this.imageCache.getBestImage(el.assetId, tier);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(el.x, el.y, el.width, el.height, 8);
+    ctx.clip();
+
+    if (img) {
+      ctx.drawImage(img, el.x, el.y, el.width, el.height);
+    } else {
+      ctx.fillStyle = theme === "dark" ? "#22262e" : "#e9edf2";
+      ctx.fillRect(el.x, el.y, el.width, el.height);
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.strokeStyle = theme === "dark" ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.08)";
+    ctx.lineWidth = 1 / zoom;
+    ctx.beginPath();
+    ctx.roundRect(el.x, el.y, el.width, el.height, 8);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private drawText(ctx: CanvasRenderingContext2D, el: TextElement): void {
     const family =
       el.fontFamily === "hand"
@@ -678,10 +716,13 @@ export class CanvasEngine {
     if (!snap) return;
     const worldPt = screenToWorld(this.localPoint(e), snap.document.camera);
     const hit = this.topHitElement(worldPt);
-    if (hit && (hit.type === "text" || hit.type === "note")) {
+    if (!hit) return;
+    if (hit.type === "text" || hit.type === "note") {
       const store = useCanvasStore.getState();
       store.select([hit.id]);
       store.setEditingId(hit.id);
+    } else {
+      this.onActivateElement?.(hit);
     }
   };
 

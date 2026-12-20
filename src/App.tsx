@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CanvasEngine } from "./canvas/CanvasEngine";
 import { CanvasViewport } from "./canvas/CanvasViewport";
+import { FileCardOverlay } from "./components/FileCardOverlay";
 import { FolderDialog } from "./components/FolderDialog";
 import { NoteCardOverlay } from "./components/NoteCardOverlay";
 import { TextEditorOverlay } from "./components/TextEditorOverlay";
@@ -99,6 +100,15 @@ export function App() {
                 }
                 if (el.type === "text" && editingId === el.id) {
                   return <TextEditorOverlay key={el.id} element={el} />;
+                }
+                if (el.type === "file") {
+                  return (
+                    <FileCardOverlay
+                      key={el.id}
+                      element={el}
+                      isSelected={selectedSet.has(el.id)}
+                    />
+                  );
                 }
                 return null;
               });
