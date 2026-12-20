@@ -3,6 +3,7 @@ import { CanvasEngine } from "./canvas/CanvasEngine";
 import { CanvasViewport } from "./canvas/CanvasViewport";
 import { FileCardOverlay } from "./components/FileCardOverlay";
 import { FolderDialog } from "./components/FolderDialog";
+import { LinkCardOverlay } from "./components/LinkCardOverlay";
 import { NoteCardOverlay } from "./components/NoteCardOverlay";
 import { TextEditorOverlay } from "./components/TextEditorOverlay";
 import { Toolbar } from "./components/Toolbar";
@@ -104,6 +105,15 @@ export function App() {
                 if (el.type === "file") {
                   return (
                     <FileCardOverlay
+                      key={el.id}
+                      element={el}
+                      isSelected={selectedSet.has(el.id)}
+                    />
+                  );
+                }
+                if (el.type === "link") {
+                  return (
+                    <LinkCardOverlay
                       key={el.id}
                       element={el}
                       isSelected={selectedSet.has(el.id)}

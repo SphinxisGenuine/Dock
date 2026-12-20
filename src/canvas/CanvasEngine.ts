@@ -375,7 +375,7 @@ export class CanvasEngine {
         if (el.id !== editingId) this.drawText(ctx, el);
       } else if (el.type === "image") {
         this.drawImage(ctx, el, theme, cam.zoom);
-      } else if (el.type === "note" || el.type === "file") {
+      } else if (el.type === "note" || el.type === "file" || el.type === "link" || el.type === "pdf") {
         // Rendered cleanly by virtualized DOM overlays
       } else {
         this.drawFallbackElement(ctx, el, theme);

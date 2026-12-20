@@ -1,11 +1,13 @@
 import type {
   FileElement,
   ImageElement,
+  LinkElement,
   NoteElement,
   TextElement,
 } from "../../shared/canvas";
 import { api } from "../lib/api";
 import type { Point } from "../lib/geometry";
+import { parseUrl } from "../lib/urlParser";
 import { useCanvasStore } from "../store/canvasStore";
 
 export type UrlDropHandler = (
@@ -244,6 +246,92 @@ function ingestTextOrUrls(text: string, html: string, worldPoint: Point): boolea
   }
   return true;
 }
+
+export async function retryLinkPreview(elementId: string): Promise<void> {
+  const store = useCanvasStore.getState();
+  const el = store.document?.elements[elementId];
+  if (!el || el.type !== "link") return;
+
+  store.applyOps(
+    { type: "patch", id: elementId, patch: { metaStatus: "pending" } },
+    { recordHistory: false, save: false }
+  );
+
+  try {
+    const preview = await api.previewLink(el.url);
+    const height = preview.thumbnailAssetId
+      ? preview.platform === "youtube"
+        ? 258
+        : 228
+      : el.height;
+    store.applyOps(
+      {
+        type: "patch",
+        id: elementId,
+        patch: {
+          title: preview.title ?? el.title,
+          subtitle: preview.subtitle ?? el.subtitle,
+          description: preview.description ?? el.description,
+          thumbnailAssetId: preview.thumbnailAssetId ?? el.thumbnailAssetId,
+          faviconAssetId: preview.faviconAssetId ?? el.faviconAssetId,
+          platformMeta: preview.platformMeta ?? el.platformMeta,
+          metaStatus: preview.metaStatus,
+          height,
+        },
+      },
+      { recordHistory: false }
+    );
+  } catch {
+    store.applyOps(
+      { type: "patch", id: elementId, patch: { metaStatus: "fallback" } },
+      { recordHistory: false }
+    );
+  }
+}
+
+export function ingestUrls(
+  urls: Array<{ url: string; titleHint?: string }>,
+  worldPoint: Point
+): void {
+  const store = useCanvasStore.getState();
+  const positions = computeCascadeOffsets(urls.length, worldPoint, 310, 220, 24);
+  const now = new Date().toISOString();
+  const createdIds: string[] = [];
+  const ops = urls.map((entry, idx) => {
+    const parsed = parseUrl(entry.url);
+    const platform = parsed?.platform ?? "generic";
+    const id = `link-${crypto.randomUUID().slice(0, 8)}`;
+    createdIds.push(id);
+    const el: LinkElement = {
+      id,
+      type: "link",
+      x: (positions[idx] ?? worldPoint).x,
+      y: (positions[idx] ?? worldPoint).y,
+      width: 310,
+      height: platform === "youtube" ? 248 : 132,
+      opacity: 1,
+      url: parsed?.url ?? entry.url,
+      platform,
+      title: entry.titleHint,
+      subtitle: parsed?.subtitle,
+      platformMeta: parsed?.platformMeta,
+      metaStatus: "pending",
+      createdAt: now,
+      updatedAt: now,
+    };
+    return { type: "upsert" as const, element: el };
+  });
+
+  store.applyOps(ops);
+  if (createdIds.length === 1) store.select(createdIds);
+
+  for (const id of createdIds) {
+    void retryLinkPreview(id);
+  }
+}
+
+// Register default URL handler immediately
+registerUrlDropHandler(ingestUrls);
 
 export function ingestPaste(e: ClipboardEvent, worldPoint: Point): boolean {
   const dt = e.clipboardData;

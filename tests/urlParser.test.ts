@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { extractUrlsBatch, parseUrl } from "../src/lib/urlParser";
+
+describe("urlParser", () => {
+  it("detects YouTube URL variants and extracts videoId", () => {
+    expect(parseUrl("https://www.youtube.com/watch?v=abc123")?.platformMeta?.videoId).toBe("abc123");
+    expect(parseUrl("https://youtu.be/xyz789")?.platformMeta?.videoId).toBe("xyz789");
+    expect(parseUrl("https://youtube.com/shorts/shortId")?.platformMeta?.videoId).toBe("shortId");
+    expect(parseUrl("https://youtube.com/live/liveId")?.platformMeta?.videoId).toBe("liveId");
+  });
+
+  it("detects Reddit subreddits and post IDs", () => {
+    const r = parseUrl("https://old.reddit.com/r/rust/comments/12ab/title/");
+    expect(r?.platform).toBe("reddit");
+    expect(r?.subtitle).toBe("r/rust");
+    expect(r?.platformMeta?.postId).toBe("12ab");
+    expect(parseUrl("https://redd.it/abcde")?.platform).toBe("reddit");
+  });
+
+  it("detects X/Twitter handles and status IDs", () => {
+    const x = parseUrl("https://x.com/vitejs/status/999888");
+    expect(x?.platform).toBe("x");
+    expect(x?.subtitle).toBe("@vitejs");
+    expect(x?.platformMeta?.postId).toBe("999888");
+
+    const t = parseUrl("https://twitter.com/reactjs");
+    expect(t?.platform).toBe("x");
+    expect(t?.subtitle).toBe("@reactjs");
+  });
+
+  it("handles generic URLs, batches, and rejects non-http inputs", () => {
+    expect(parseUrl("https://www.example.com/docs")?.platform).toBe("generic");
+    expect(parseUrl("https://www.example.com/docs")?.subtitle).toBe("example.com");
+    expect(parseUrl("javascript:alert(1)")).toBeNull();
+    expect(parseUrl("not a url")).toBeNull();
+
+    const batch = extractUrlsBatch("https://youtu.be/a1\nhttps://x.com/foo/status/1");
+    expect(batch).toHaveLength(2);
+    expect(batch[0]?.platform).toBe("youtube");
+    expect(batch[1]?.platform).toBe("x");
+
+    // Mixed text + URL should NOT be treated as pure URL batch
+    expect(extractUrlsBatch("Check this out\nhttps://example.com")).toEqual([]);
+  });
+});
