@@ -64,6 +64,15 @@ export function formatBytes(bytes: number): string {
   return `${value >= 10 || idx === 0 ? Math.round(value) : value.toFixed(1)} ${units[idx]}`;
 }
 
+export function isMarkdownFile(fileName: string, mimeType?: string): boolean {
+  const mime = (mimeType ?? "").toLowerCase();
+  return (
+    mime.includes("markdown") ||
+    /\.(md|markdown|mdx|readme)$/i.test(fileName) ||
+    /^readme$/i.test(fileName.trim())
+  );
+}
+
 function isPdfFile(file: File): boolean {
   return (
     file.type.toLowerCase() === "application/pdf" ||
@@ -162,13 +171,14 @@ export async function ingestFiles(files: File[], worldPoint: Point): Promise<voi
           store.applyOps({ type: "upsert", element: imgEl });
           if (queue.length === 1) store.select([imgEl.id]);
         } else {
+          const isMd = isMarkdownFile(meta.originalName || file.name, meta.mimeType || file.type);
           const fileEl: FileElement = {
             id: `file-${crypto.randomUUID().slice(0, 8)}`,
             type: "file",
             x: pos.x,
             y: pos.y,
-            width: 260,
-            height: 76,
+            width: isMd ? 280 : 260,
+            height: isMd ? 104 : 76,
             opacity: 1,
             assetId: meta.id,
             fileName: meta.originalName,
@@ -261,11 +271,21 @@ export async function retryLinkPreview(elementId: string): Promise<void> {
 
   try {
     const preview = await api.previewLink(el.url);
-    const height = preview.thumbnailAssetId
+    const hasThumb = Boolean(preview.thumbnailAssetId || el.thumbnailAssetId);
+    const hasDesc = Boolean(preview.description || el.description);
+    const height = hasThumb
       ? preview.platform === "youtube"
         ? 258
-        : 228
-      : el.height;
+        : preview.platform === "github"
+          ? 268
+          : preview.platform === "x"
+            ? 300
+            : 228
+      : preview.platform === "x" && hasDesc
+        ? Math.max(el.height, 188)
+        : preview.platform === "github" && hasDesc
+          ? Math.max(el.height, 156)
+          : el.height;
     store.applyOps(
       {
         type: "patch",
@@ -310,7 +330,7 @@ export function ingestUrls(
       x: (positions[idx] ?? worldPoint).x,
       y: (positions[idx] ?? worldPoint).y,
       width: 310,
-      height: platform === "youtube" ? 248 : 132,
+      height: platform === "youtube" ? 248 : platform === "github" ? 152 : platform === "x" ? 168 : 132,
       opacity: 1,
       url: parsed?.url ?? entry.url,
       platform,

@@ -560,16 +560,19 @@ export function PdfReader({
             overflow: "auto",
             display: "flex",
             alignItems: "flex-start",
-            justifyContent: "center",
+            justifyContent: "flex-start",
             padding: 24,
-            gap: 12,
           }}
         >
           {error && (
-            <div style={{ color: "var(--danger)", padding: 24, fontSize: 13.5 }}>{error}</div>
+            <div style={{ color: "var(--danger)", padding: 24, fontSize: 13.5, margin: "0 auto" }}>
+              {error}
+            </div>
           )}
           {!error && !pdf && (
-            <div style={{ color: palette.muted, padding: 24, fontSize: 13.5 }}>Opening book…</div>
+            <div style={{ color: palette.muted, padding: 24, fontSize: 13.5, margin: "0 auto" }}>
+              Opening book…
+            </div>
           )}
           {pdf && spreadPages.length > 0 && (
             <div
@@ -577,10 +580,11 @@ export function PdfReader({
                 display: "flex",
                 alignItems: "flex-start",
                 justifyContent: "center",
+                flexShrink: 0,
+                margin: "0 auto",
                 gap: viewMode === "spread" && spreadPages.length === 2 ? 2 : 0,
                 boxShadow: "0 14px 40px rgba(0, 0, 0, 0.22)",
                 borderRadius: 6,
-                overflow: "hidden",
                 background: palette.surface,
               }}
             >

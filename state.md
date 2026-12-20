@@ -23,10 +23,10 @@
 
 ## 2. Current Snapshot
 
-- **Project phase:** All v1 + security/perf hardening complete (`T-00` through `T-14` done & committed).
-- **Completed tickets:** `21 / 22`
-- **In progress:** `T-21` (`[FRONTEND]`) — Agent Session 1
-- **Next ready ticket(s):** None — ready for real-browser QA or v2 features.
+- **Project phase:** All v1 + post-v1 tickets complete (`T-00` through `T-21` done & committed).
+- **Completed tickets:** `22 / 22`
+- **In progress:** None
+- **Next ready ticket(s):** None — ready for live browser verification.
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -61,7 +61,7 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-18` | `[FRONTEND]` | Text formatting: font size controls + corner-handle scaling, `Sans`/`Serif`/`Hand`/`Mono` fonts, Bold/Italic/Underline (`Ctrl+B/I/U`) | `T-06` | `DONE` | Agent Session 1 | `typecheck`, `test` (39/39), `build:web` | `SPEC.md` § 5.3 |
 | `T-19` | `[FRONTEND]` | Double-buffered offscreen PDF rendering to eliminate white flash/glitter during zoom | `T-17` | `DONE` | Agent Session 1 | `typecheck`, `build:web` | `SPEC.md` § 5.4 |
 | `T-20` | `[BACKEND]` | In-place README/Markdown save (`PUT /api/assets/:id`, `no-cache`), GitHub URL parsing & rich X post previews (syndication text + media thumbnail + oEmbed fallback) | `T-16` | `DONE` | Agent Session 1 | `tsc:server`, BE tests (18/18), `build:server` | `SPEC.md` §§ 5.2, 7 |
-| `T-21` | `[FRONTEND]` | Fix PDF book-spread edge clipping, add GitHub-flavored README viewer (read-only default + Edit/Save + tab/floating panel) & distinct README canvas cards, add GitHub & rich X link cards | `T-20` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 5.2, 5.4 |
+| `T-21` | `[FRONTEND]` | Fix PDF book-spread edge clipping, add GitHub-flavored README viewer (read-only default + Edit/Save + tab/floating panel) & distinct README canvas cards, add GitHub & rich X link cards | `T-20` | `DONE` | Agent Session 1 | `typecheck`, `test` (41/41), `build` | `SPEC.md` §§ 5.2, 5.4 |
 
 > **Parallelism note:** Once `T-01` is `DONE`, `T-02` (`[BACKEND]`) and `T-04` (`[FRONTEND]`) can run in parallel. Once `T-02` & `T-05` are `DONE`, `T-03`, `T-06`, and `T-07` can run in parallel. Once `T-03` & `T-07` are `DONE`, `T-08` and `T-09` can run in parallel.
 
@@ -200,3 +200,7 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 ### 2026-12-20 — `T-20` `[BACKEND]` Completed (README Edit Save, GitHub Links & Rich X Previews)
 - **Changes:** Extended `LinkPlatform` with `"github"` and `LinkPlatformMeta` in `shared/canvas.ts`. Added `updateTextAsset()` and `PUT /api/assets/:id` (`no-cache` on editable text/markdown assets, `10MB` limit) in `server/assets.ts` and `server/index.ts`. Added GitHub repo/issue/PR/profile parsing and rich X post previews (syndication JSON text + media/avatar caching, falling back to cleaned oEmbed body) in `server/linkPreview.ts`. Added tests in `tests/linkPreview.test.ts` and `tests/assets.test.ts`.
 - **Verification:** `tsc -p tsconfig.server.json --noEmit` (passed), BE tests (3/3 files, 18/18 passed), `npm run build:server` (`dist-server/index.js` 59.3kb).
+
+### 2026-12-20 — `T-21` `[FRONTEND]` Completed (PDF Spread Edge Fix, README Book Reader, GitHub & X Cards)
+- **Changes:** Fixed PDF book-spread horizontal edge clipping in `src/pdf/PdfReader.tsx` (`justifyContent: "flex-start"`, `margin: "0 auto"`, removed `overflow: "hidden"`). Added `api.updateTextAsset` in `src/lib/api.ts`. Upgraded `src/lib/markdown.tsx` to safe zero-HTML GitHub-Flavored Markdown (headings w/ dividers, GFM tables, task lists, strikethrough, fenced code blocks w/ lang labels, `isSafeExternalUrl`-guarded links/images). Added `src/components/MarkdownReader.tsx` (book-style reader defaulting to read-only, with `Edit` / `Save` (`Ctrl+S`) / `Read` mode toggle, Light/Sepia/Dark themes, font zoom, tab/floating panel integration via `src/store/tabsStore.ts` & `src/pdf/FloatingPdfPanel.tsx`). Added `isMarkdownFile` differentiation in `src/canvas/ingestion.ts`, `src/components/FileCardOverlay.tsx`, `src/components/TopBar.tsx`, and `src/App.tsx`. Added `GitHubIcon` + GitHub URL parser (`src/lib/urlParser.ts`, `src/components/PlatformIcons.tsx`) and rich X/GitHub cards in `src/components/LinkCardOverlay.tsx`. Added GitHub parser tests in `tests/urlParser.test.ts`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (11/11 files, 41/41 passed), `npm run build` (`dist/` 7.41s + `dist-server/index.js` 59.3kb).

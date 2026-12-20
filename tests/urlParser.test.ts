@@ -28,6 +28,32 @@ describe("urlParser", () => {
     expect(t?.subtitle).toBe("@reactjs");
   });
 
+  it("detects GitHub repos, issues, PRs, and profiles", () => {
+    const repo = parseUrl("https://github.com/vitejs/vite");
+    expect(repo?.platform).toBe("github");
+    expect(repo?.subtitle).toBe("vitejs/vite");
+    expect(repo?.platformMeta?.kind).toBe("repo");
+    expect(repo?.platformMeta?.owner).toBe("vitejs");
+    expect(repo?.platformMeta?.repo).toBe("vite");
+
+    const pr = parseUrl("https://github.com/vitejs/vite/pull/1234");
+    expect(pr?.platform).toBe("github");
+    expect(pr?.subtitle).toBe("vitejs/vite #1234");
+    expect(pr?.platformMeta?.kind).toBe("pr");
+    expect(pr?.platformMeta?.number).toBe("1234");
+
+    const issue = parseUrl("https://github.com/vitejs/vite/issues/56");
+    expect(issue?.platform).toBe("github");
+    expect(issue?.subtitle).toBe("vitejs/vite #56");
+    expect(issue?.platformMeta?.kind).toBe("issue");
+    expect(issue?.platformMeta?.number).toBe("56");
+
+    const profile = parseUrl("https://github.com/vitejs");
+    expect(profile?.platform).toBe("github");
+    expect(profile?.subtitle).toBe("@vitejs");
+    expect(profile?.platformMeta?.kind).toBe("profile");
+  });
+
   it("handles generic URLs, batches, and rejects non-http inputs", () => {
     expect(parseUrl("https://www.example.com/docs")?.platform).toBe("generic");
     expect(parseUrl("https://www.example.com/docs")?.subtitle).toBe("example.com");

@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_PDF_READING_STATE } from "../shared/canvas";
 import { CanvasEngine } from "./canvas/CanvasEngine";
 import { CanvasViewport } from "./canvas/CanvasViewport";
+import { isMarkdownFile } from "./canvas/ingestion";
 import { Minimap } from "./canvas/Minimap";
 import { FileCardOverlay } from "./components/FileCardOverlay";
 import { FolderDialog } from "./components/FolderDialog";
 import { LinkCardOverlay } from "./components/LinkCardOverlay";
+import { MarkdownReader } from "./components/MarkdownReader";
 import { NoteCardOverlay } from "./components/NoteCardOverlay";
 import { PdfCardOverlay } from "./components/PdfCardOverlay";
 import { SearchPalette } from "./components/SearchPalette";
@@ -93,7 +95,9 @@ export function App() {
   useEffect(() => {
     engine.onActivateElement = (el) => {
       if (el.type === "pdf") {
-        openPdf(el.assetId, el.title || el.fileName.replace(/\.pdf$/i, ""));
+        openPdf(el.assetId, el.title || el.fileName.replace(/\.pdf$/i, ""), "pdf");
+      } else if (el.type === "file" && isMarkdownFile(el.fileName, el.mimeType)) {
+        openPdf(el.assetId, el.fileName, "markdown");
       } else if (el.type === "link" && isSafeExternalUrl(el.url)) {
         window.open(el.url, "_blank", "noopener,noreferrer");
       }
@@ -135,7 +139,7 @@ export function App() {
         saveError={saveError}
         theme={theme}
         activeTabId={activeTabId}
-        pdfTabs={pdfTabs.map((t) => ({ id: t.assetId, label: t.title }))}
+        pdfTabs={pdfTabs.map((t) => ({ id: t.assetId, label: t.title, kind: t.kind }))}
         showMinimap={showMinimap}
         onSelectTab={setActiveTab}
         onCloseTab={closePdfTab}
@@ -191,6 +195,7 @@ export function App() {
                         <FileCardOverlay
                           element={el}
                           isSelected={selectedSet.has(el.id)}
+                          onOpenMarkdown={(assetId, title) => openPdf(assetId, title, "markdown")}
                         />
                       );
                     } else if (el.type === "link") {
@@ -315,18 +320,33 @@ export function App() {
 
             {activePdfTab && (
               <div style={{ position: "absolute", inset: 0, zIndex: 32 }}>
-                <PdfReader
-                  key={activePdfTab.assetId}
-                  assetId={activePdfTab.assetId}
-                  fileName={activePdfTab.title}
-                  initialState={
-                    canvasDoc?.pdfReadingState[activePdfTab.assetId] ?? DEFAULT_PDF_READING_STATE
-                  }
-                  mode="tab"
-                  onStateChange={(patch) => updatePdfState(activePdfTab.assetId, patch)}
-                  onToggleMode={() => popOutToFloating(activePdfTab.assetId, activePdfTab.title)}
-                  onClose={() => setActiveTab("canvas")}
-                />
+                {activePdfTab.kind === "markdown" ? (
+                  <MarkdownReader
+                    key={activePdfTab.assetId}
+                    assetId={activePdfTab.assetId}
+                    fileName={activePdfTab.title}
+                    mode="tab"
+                    onToggleMode={() =>
+                      popOutToFloating(activePdfTab.assetId, activePdfTab.title, "markdown")
+                    }
+                    onClose={() => setActiveTab("canvas")}
+                  />
+                ) : (
+                  <PdfReader
+                    key={activePdfTab.assetId}
+                    assetId={activePdfTab.assetId}
+                    fileName={activePdfTab.title}
+                    initialState={
+                      canvasDoc?.pdfReadingState[activePdfTab.assetId] ?? DEFAULT_PDF_READING_STATE
+                    }
+                    mode="tab"
+                    onStateChange={(patch) => updatePdfState(activePdfTab.assetId, patch)}
+                    onToggleMode={() =>
+                      popOutToFloating(activePdfTab.assetId, activePdfTab.title, "pdf")
+                    }
+                    onClose={() => setActiveTab("canvas")}
+                  />
+                )}
               </div>
             )}
 

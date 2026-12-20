@@ -4,7 +4,7 @@ import type { LinkElement } from "../../shared/canvas";
 import { retryLinkPreview } from "../canvas/ingestion";
 import { thumbUrl } from "../lib/api";
 import { isSafeExternalUrl } from "../lib/urlParser";
-import { RedditIcon, XIcon, YouTubeIcon } from "./PlatformIcons";
+import { GitHubIcon, RedditIcon, XIcon, YouTubeIcon } from "./PlatformIcons";
 
 interface LinkCardOverlayProps {
   element: LinkElement;
@@ -24,27 +24,31 @@ export const LinkCardOverlay = memo(function LinkCardOverlay({
   const isYouTube = element.platform === "youtube";
   const isReddit = element.platform === "reddit";
   const isX = element.platform === "x";
+  const isGitHub = element.platform === "github";
 
-  const badgeLabel =
-    isYouTube
-      ? element.subtitle ?? "YouTube"
-      : isReddit
-        ? element.platformMeta?.subreddit
-          ? `r/${element.platformMeta.subreddit}`
-          : "Reddit"
-        : isX
-          ? element.platformMeta?.handle
-            ? `@${element.platformMeta.handle}`
-            : "X"
+  const badgeLabel = isYouTube
+    ? element.subtitle ?? "YouTube"
+    : isReddit
+      ? element.platformMeta?.subreddit
+        ? `r/${element.platformMeta.subreddit}`
+        : "Reddit"
+      : isX
+        ? element.platformMeta?.handle
+          ? `@${element.platformMeta.handle}`
+          : "X"
+        : isGitHub
+          ? element.subtitle ?? "GitHub"
           : element.subtitle ?? "Link";
 
   const badgeBg = isYouTube
     ? "rgba(255,0,0,0.12)"
     : isReddit
       ? "rgba(255,69,0,0.12)"
-      : isX
-        ? "rgba(127,127,127,0.16)"
-        : "var(--bg-hover)";
+      : isGitHub
+        ? "rgba(110,118,129,0.18)"
+        : isX
+          ? "rgba(127,127,127,0.16)"
+          : "var(--bg-hover)";
 
   const displayTitle =
     element.title ||
@@ -54,7 +58,9 @@ export const LinkCardOverlay = memo(function LinkCardOverlay({
         ? badgeLabel
         : isX
           ? `Post by ${badgeLabel}`
-          : element.subtitle ?? element.url);
+          : isGitHub
+            ? badgeLabel
+            : element.subtitle ?? element.url);
 
   const copyUrl = () => {
     void navigator.clipboard?.writeText(element.url);
@@ -87,7 +93,7 @@ export const LinkCardOverlay = memo(function LinkCardOverlay({
             position: "relative",
             width: "100%",
             aspectRatio: isYouTube ? "16 / 9" : undefined,
-            height: isYouTube ? undefined : 132,
+            height: isYouTube ? undefined : isGitHub ? 148 : 138,
             background: "rgba(127,127,127,0.12)",
             overflow: "hidden",
             flexShrink: 0,
@@ -161,7 +167,19 @@ export const LinkCardOverlay = memo(function LinkCardOverlay({
           >
             {isYouTube && <YouTubeIcon size={12} />}
             {isReddit && <RedditIcon size={12} />}
-            {isX && <XIcon size={11} />}
+            {isX &&
+              (element.faviconAssetId ? (
+                <img
+                  src={thumbUrl(element.faviconAssetId, "sm")}
+                  alt=""
+                  width={13}
+                  height={13}
+                  style={{ borderRadius: "50%" }}
+                />
+              ) : (
+                <XIcon size={11} />
+              ))}
+            {isGitHub && <GitHubIcon size={12} />}
             {element.platform === "generic" &&
               (element.faviconAssetId ? (
                 <img
@@ -192,7 +210,7 @@ export const LinkCardOverlay = memo(function LinkCardOverlay({
             lineHeight: 1.32,
             color: "var(--text-primary)",
             display: "-webkit-box",
-            WebkitLineClamp: hasThumb ? 2 : 3,
+            WebkitLineClamp: hasThumb ? 2 : isX ? 1 : 3,
             WebkitBoxOrient: "vertical",
             overflow: "hidden",
           }}
@@ -200,16 +218,17 @@ export const LinkCardOverlay = memo(function LinkCardOverlay({
           {displayTitle}
         </div>
 
-        {element.description && !hasThumb && (
+        {element.description && (isX || !hasThumb) && (
           <div
             style={{
-              fontSize: 12,
-              lineHeight: 1.4,
-              color: "var(--text-secondary)",
+              fontSize: isX ? 12.5 : 12,
+              lineHeight: 1.45,
+              color: isX ? "var(--text-primary)" : "var(--text-secondary)",
               display: "-webkit-box",
-              WebkitLineClamp: 2,
+              WebkitLineClamp: isX ? (hasThumb ? 3 : 6) : 2,
               WebkitBoxOrient: "vertical",
               overflow: "hidden",
+              whiteSpace: isX ? "pre-line" : undefined,
             }}
           >
             {element.description}

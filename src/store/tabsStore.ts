@@ -1,8 +1,11 @@
 import { create } from "zustand";
 
+export type ReaderKind = "pdf" | "markdown";
+
 export interface PdfTabItem {
   assetId: string;
   title: string;
+  kind: ReaderKind;
 }
 
 export type FloatingDock = "float" | "left" | "right";
@@ -10,6 +13,7 @@ export type FloatingDock = "float" | "left" | "right";
 export interface FloatingPdfState {
   assetId: string;
   title: string;
+  kind: ReaderKind;
   dock: FloatingDock;
   x: number;
   y: number;
@@ -22,10 +26,10 @@ interface TabsStoreState {
   activeTabId: string; // "canvas" or assetId
   floating: FloatingPdfState | null;
 
-  openPdf: (assetId: string, title: string) => void;
+  openPdf: (assetId: string, title: string, kind?: ReaderKind) => void;
   closePdfTab: (assetId: string) => void;
   setActiveTab: (id: string) => void;
-  popOutToFloating: (assetId: string, title: string) => void;
+  popOutToFloating: (assetId: string, title: string, kind?: ReaderKind) => void;
   expandFloatingToTab: () => void;
   closeFloating: () => void;
   setFloatingDock: (dock: FloatingDock) => void;
@@ -38,7 +42,7 @@ export const useTabsStore = create<TabsStoreState>((set, get) => ({
   activeTabId: "canvas",
   floating: null,
 
-  openPdf(assetId, title) {
+  openPdf(assetId, title, kind = "pdf") {
     const state = get();
     // If already open in floating panel, keep it focused there
     if (state.floating?.assetId === assetId) {
@@ -47,7 +51,7 @@ export const useTabsStore = create<TabsStoreState>((set, get) => ({
     }
     const exists = state.pdfTabs.some((t) => t.assetId === assetId);
     set({
-      pdfTabs: exists ? state.pdfTabs : [...state.pdfTabs, { assetId, title }],
+      pdfTabs: exists ? state.pdfTabs : [...state.pdfTabs, { assetId, title, kind }],
       activeTabId: assetId,
     });
   },
@@ -66,7 +70,7 @@ export const useTabsStore = create<TabsStoreState>((set, get) => ({
     set({ activeTabId });
   },
 
-  popOutToFloating(assetId, title) {
+  popOutToFloating(assetId, title, kind = "pdf") {
     const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight : 800;
     const width = Math.min(680, Math.max(420, Math.round(vw * 0.46)));
@@ -77,6 +81,7 @@ export const useTabsStore = create<TabsStoreState>((set, get) => ({
       floating: {
         assetId,
         title,
+        kind,
         dock: "float",
         x: Math.max(24, vw - width - 24),
         y: 60,
@@ -92,7 +97,9 @@ export const useTabsStore = create<TabsStoreState>((set, get) => ({
     const exists = get().pdfTabs.some((t) => t.assetId === f.assetId);
     set((state) => ({
       floating: null,
-      pdfTabs: exists ? state.pdfTabs : [...state.pdfTabs, { assetId: f.assetId, title: f.title }],
+      pdfTabs: exists
+        ? state.pdfTabs
+        : [...state.pdfTabs, { assetId: f.assetId, title: f.title, kind: f.kind }],
       activeTabId: f.assetId,
     }));
   },

@@ -9,6 +9,7 @@ import {
   Search,
   Sun,
   X,
+  FileCode2,
   FileText,
 } from "lucide-react";
 import type { SaveStatus, ThemeMode } from "../store/canvasStore";
@@ -16,6 +17,7 @@ import type { SaveStatus, ThemeMode } from "../store/canvasStore";
 export interface TopBarTab {
   id: string;
   label: string;
+  kind?: "pdf" | "markdown";
 }
 
 interface TopBarProps {
@@ -86,7 +88,7 @@ export function TopBar({
               }}
               title={tab.label}
             >
-              <FileText size={13} />
+              {tab.kind === "markdown" ? <FileCode2 size={13} /> : <FileText size={13} />}
               <span className="tab-label">{tab.label}</span>
               <span
                 className="tab-close"

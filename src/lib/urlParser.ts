@@ -96,6 +96,62 @@ export function parseUrl(raw: string): ClientParsedUrl | null {
     };
   }
 
+  if (host === "github.com" || host === "gist.github.com") {
+    const reserved = new Set([
+      "features",
+      "marketplace",
+      "explore",
+      "topics",
+      "trending",
+      "collections",
+      "sponsors",
+      "settings",
+      "notifications",
+      "login",
+      "signup",
+      "orgs",
+    ]);
+    const owner = parts[0] && !reserved.has(parts[0].toLowerCase()) ? parts[0] : undefined;
+    const repo = owner && parts[1] ? parts[1].replace(/\.git$/i, "") : undefined;
+    const section = parts[2]?.toLowerCase();
+    const num = parts[3];
+
+    if (owner && repo && (section === "issues" || section === "pull") && num) {
+      return {
+        url: parsed.href,
+        hostname: host,
+        platform: "github",
+        subtitle: `${owner}/${repo} #${num}`,
+        platformMeta: { owner, repo, kind: section === "issues" ? "issue" : "pr", number: num },
+      };
+    }
+    if (owner && repo) {
+      return {
+        url: parsed.href,
+        hostname: host,
+        platform: "github",
+        subtitle: `${owner}/${repo}`,
+        platformMeta: { owner, repo, kind: "repo" },
+      };
+    }
+    if (owner) {
+      return {
+        url: parsed.href,
+        hostname: host,
+        platform: "github",
+        subtitle: `@${owner}`,
+        platformMeta: { owner, kind: "profile" },
+      };
+    }
+    return {
+      url: parsed.href,
+      hostname: host,
+      platform: "github",
+      subtitle: "GitHub",
+      platformMeta: { kind: "page" },
+    };
+  }
+
   return {
     url: parsed.href,
     hostname: host,

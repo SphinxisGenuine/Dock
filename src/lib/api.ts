@@ -109,4 +109,11 @@ export const api = {
       method: "DELETE",
     });
   },
+
+  updateTextAsset(assetId: string, content: string): Promise<AssetMeta> {
+    return requestJson<AssetMeta>(`/api/assets/${encodeURIComponent(assetId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    });
+  },
 };

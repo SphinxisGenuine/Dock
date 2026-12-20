@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import type { PdfReadingState } from "../../shared/canvas";
 import { useTabsStore, type FloatingPdfState } from "../store/tabsStore";
+import { MarkdownReader } from "../components/MarkdownReader";
 import { PdfReader } from "./PdfReader";
 
 interface FloatingPdfPanelProps {
@@ -95,17 +96,29 @@ export function FloatingPdfPanel({
         background: "var(--bg-surface-solid)",
       }}
     >
-      <PdfReader
-        assetId={floating.assetId}
-        fileName={floating.title}
-        initialState={initialState}
-        mode="floating"
-        onStateChange={onStateChange}
-        onToggleMode={expandFloatingToTab}
-        onDock={(d) => setFloatingDock(d === floating.dock ? "float" : d)}
-        onClose={closeFloating}
-        dragHandleProps={{ onPointerDown: onDragStart }}
-      />
+      {floating.kind === "markdown" ? (
+        <MarkdownReader
+          assetId={floating.assetId}
+          fileName={floating.title}
+          mode="floating"
+          onToggleMode={expandFloatingToTab}
+          onDock={(d) => setFloatingDock(d === floating.dock ? "float" : d)}
+          onClose={closeFloating}
+          dragHandleProps={{ onPointerDown: onDragStart }}
+        />
+      ) : (
+        <PdfReader
+          assetId={floating.assetId}
+          fileName={floating.title}
+          initialState={initialState}
+          mode="floating"
+          onStateChange={onStateChange}
+          onToggleMode={expandFloatingToTab}
+          onDock={(d) => setFloatingDock(d === floating.dock ? "float" : d)}
+          onClose={closeFloating}
+          dragHandleProps={{ onPointerDown: onDragStart }}
+        />
+      )}
 
       {floating.dock === "float" && (
         <div
