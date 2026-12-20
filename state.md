@@ -24,10 +24,10 @@
 ## 2. Current Snapshot
 
 - **Project phase:** Active implementation.
-- **Completed tickets:** `1 / 11`
-- **In progress:** None
+- **Completed tickets:** `2 / 11`
+- **In progress:** `T-02` (`[BACKEND]`) — Agent Session 1
 - **Next ready ticket(s):**
-  - `T-01` `[BACKEND]` — Workspace manager, recent folders & atomic `canvas.json` persistence
+  - `T-04` `[FRONTEND]` — App shell, store, auto-save, theme & folder dialog (unblocked by `T-01`)
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -42,8 +42,8 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | ID | Type | Title | Blockers | Status | Agent / Session | Verified | Spec Refs |
 |---|---|---|---|---|---|---|---|
 | `T-00` | `[SCAFFOLD]` | Project scaffolding, structure, `shared/canvas.ts`, harness | None | `DONE` | Agent Session 1 | `typecheck`, `test` (1/1), `build`, `/api/health` | `SPEC.md` §§ 2, 3, 4, 7, 8 |
-| `T-01` | `[BACKEND]` | Workspace manager, recent folders & atomic `canvas.json` | `T-00` | `TODO` | — | — | `SPEC.md` §§ 3, 4, 7 |
-| `T-02` | `[BACKEND]` | Asset storage, HTTP Range streaming, WebP thumbs & PDF covers | `T-01` | `TODO` | — | — | `SPEC.md` §§ 3, 6, 7 |
+| `T-01` | `[BACKEND]` | Workspace manager, recent folders & atomic `canvas.json` | `T-00` | `DONE` | Agent Session 1 | `typecheck`, `test` (6/6), `build` | `SPEC.md` §§ 3, 4, 7 |
+| `T-02` | `[BACKEND]` | Asset storage, HTTP Range streaming, WebP thumbs & PDF covers | `T-01` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 3, 6, 7 |
 | `T-03` | `[BACKEND]` | SSRF-safe link preview & local thumbnail caching | `T-02` | `TODO` | — | — | `SPEC.md` §§ 5.2, 7 |
 | `T-04` | `[FRONTEND]` | App shell, API client, store, auto-save, theme & folder dialog | `T-01` | `TODO` | — | — | `SPEC.md` §§ 2, 3, 4, 5.5, 7 |
 | `T-05` | `[FRONTEND]` | Hybrid Canvas engine, pan/zoom, spatial index & Undo/Redo | `T-04` | `TODO` | — | — | `SPEC.md` §§ 2, 4, 5.3, 5.5, 6 |
@@ -101,3 +101,8 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 - **Verification:** `npm run typecheck` (passed), `npm test` (1/1 passed), `npm run build` (`dist/` 610ms + `dist-server/index.js` 12ms), `GET http://127.0.0.1:4310/api/health` → `{"ok":true}`.
 - **Notes:** Node `v22.18.0`, npm `10.9.3`. Server builds with `esbuild` (`--packages=external`) so extensionless TS imports work cleanly in both `server/` and `shared/`.
 - **Next ready ticket:** `T-01` `[BACKEND]`.
+
+### 2026-12-20 — `T-01` `[BACKEND]` Completed
+- **Changes:** Added deep `server/workspace.ts` (`WorkspaceManager` with `~/.parking/config.json`, recent folders tracking/reordering, folder validation/init, atomic temp→fsync→rename writes with per-file serialization, schema validation). Updated `server/index.ts` with `--dir`/`--port` CLI flags and `/api/canvas`, `/api/folders/recent`, `/api/folders/open`. Added `tests/workspace.test.ts`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (6/6 passed), `npm run build` (`dist/` 589ms + `dist-server/index.js` 13ms).
+- **Next ready tickets:** `T-02` `[BACKEND]` and `T-04` `[FRONTEND]`.
