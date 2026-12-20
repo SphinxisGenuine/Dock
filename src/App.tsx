@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { CanvasEngine } from "./canvas/CanvasEngine";
+import { CanvasViewport } from "./canvas/CanvasViewport";
 import { FolderDialog } from "./components/FolderDialog";
 import { TopBar } from "./components/TopBar";
 import { useCanvasStore } from "./store/canvasStore";
@@ -17,6 +19,7 @@ export function App() {
   const flushSave = useCanvasStore((s) => s.flushSave);
 
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
+  const engine = useMemo(() => new CanvasEngine(), []);
 
   useEffect(() => {
     void load();
@@ -74,12 +77,7 @@ export function App() {
             </button>
           </div>
         )}
-        {loadState === "ready" && (
-          <div className="empty-state">
-            <h2 style={{ margin: 0, color: "var(--text-primary)" }}>{folderLabel}</h2>
-            <p style={{ margin: 0 }}>Canvas workspace connected. Engine mounts in T-05.</p>
-          </div>
-        )}
+        {loadState === "ready" && <CanvasViewport engine={engine} />}
       </main>
 
       <FolderDialog

@@ -24,10 +24,10 @@
 ## 2. Current Snapshot
 
 - **Project phase:** Active implementation.
-- **Completed tickets:** `5 / 11`
-- **In progress:** `T-05` (`[FRONTEND]`) — Agent Session 1
+- **Completed tickets:** `6 / 11`
+- **In progress:** `T-06` (`[FRONTEND]`) — Agent Session 1
 - **Next ready ticket(s):**
-  - `T-06`, `T-07`, `T-09` (blocked on `T-05`)
+  - `T-07`, `T-09` (unblocked by `T-02` + `T-05`)
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -46,8 +46,8 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-02` | `[BACKEND]` | Asset storage, HTTP Range streaming, WebP thumbs & PDF covers | `T-01` | `DONE` | Agent Session 1 | `typecheck`, `test` (10/10), `build` | `SPEC.md` §§ 3, 6, 7 |
 | `T-03` | `[BACKEND]` | SSRF-safe link preview & local thumbnail caching | `T-02` | `DONE` | Agent Session 1 | `typecheck`, `test` (15/15), `build` | `SPEC.md` §§ 5.2, 7 |
 | `T-04` | `[FRONTEND]` | App shell, API client, store, auto-save, theme & folder dialog | `T-01` | `DONE` | Agent Session 1 | `typecheck`, `test` (18/18), `build` | `SPEC.md` §§ 2, 3, 4, 5.5, 7 |
-| `T-05` | `[FRONTEND]` | Hybrid Canvas engine, pan/zoom, spatial index & Undo/Redo | `T-04` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 2, 4, 5.3, 5.5, 6 |
-| `T-06` | `[FRONTEND]` | Drawing & writing: shapes, sketchy cache, pen, eraser, text, notes | `T-05` | `TODO` | — | — | `SPEC.md` §§ 4, 5.3, 6 |
+| `T-05` | `[FRONTEND]` | Hybrid Canvas engine, pan/zoom, spatial index & Undo/Redo | `T-04` | `DONE` | Agent Session 1 | `typecheck`, `test` (22/22), `build` | `SPEC.md` §§ 2, 4, 5.3, 5.5, 6 |
+| `T-06` | `[FRONTEND]` | Drawing & writing: shapes, sketchy cache, pen, eraser, text, notes | `T-05` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 4, 5.3, 6 |
 | `T-07` | `[FRONTEND]` | Universal paste/drop (images, files, text) & cached mip rendering | `T-02`, `T-05` | `TODO` | — | — | `SPEC.md` §§ 5.1, 6, 7 |
 | `T-08` | `[FRONTEND]` | Smart link cards (YouTube, Reddit, X, generic) & offline fallback | `T-03`, `T-07` | `TODO` | — | — | `SPEC.md` §§ 5.1, 5.2, 6, 7 |
 | `T-09` | `[FRONTEND]` | PDF cards, cover gen & book reader (tab + floating panel) | `T-02`, `T-05`, `T-07` | `TODO` | — | — | `SPEC.md` §§ 4, 5.1, 5.4, 6, 7 |
@@ -120,3 +120,8 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 - **Changes:** Added `src/lib/api.ts`, `src/store/canvasStore.ts` (Zustand, coalesced Undo/Redo, debounced `400ms` auto-save, `flushSave`, theme persistence, PDF reading state), `src/styles/theme.css`, `src/components/TopBar.tsx`, `src/components/FolderDialog.tsx`, updated `src/App.tsx` and `src/main.tsx`. Added `tests/canvasStore.test.ts`.
 - **Verification:** `npm run typecheck` (passed), `npm test` (18/18 passed), `npm run build` (`dist/` 5.88s + `dist-server/index.js` 53ms).
 - **Next ready ticket:** `T-05` `[FRONTEND]`.
+
+### 2026-12-20 — `T-05` `[FRONTEND]` Completed
+- **Changes:** Added `src/lib/geometry.ts` (transforms, bounds, cursor-anchored zoom, hit tests, aspect-locked resize), `src/canvas/spatialIndex.ts` (`rbush` wrapper with fast sync/upsert/remove/query), deep `src/canvas/CanvasEngine.ts` (RAF-coalesced DPR canvas, fading dot grid, marquee/move/resize/pan/zoom/keyboard shortcuts, focus highlight ring), `src/canvas/CanvasViewport.tsx` (virtualized DOM overlay slot). Mounted in `src/App.tsx`. Added `tests/spatialIndex.test.ts`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (22/22 passed), `npm run build` (`dist/` 6.63s + `dist-server/index.js` 25ms).
+- **Next ready tickets:** `T-06`, `T-07` (`[FRONTEND]`).
