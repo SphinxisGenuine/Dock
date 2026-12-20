@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { pathToFileURL } from "node:url";
+import { AssetStore, type ThumbnailSize } from "./assets";
 import {
   WorkspaceError,
   WorkspaceManager,
@@ -13,11 +14,13 @@ export const DEFAULT_PORT = 4310;
 
 export interface CreateAppOptions extends WorkspaceOptions {
   workspace?: WorkspaceManager;
+  assets?: AssetStore;
 }
 
 export function createApp(options: CreateAppOptions = {}): {
   app: Hono;
   workspace: WorkspaceManager;
+  assets: AssetStore;
 } {
   const workspace =
     options.workspace ??
@@ -25,6 +28,7 @@ export function createApp(options: CreateAppOptions = {}): {
       configPath: options.configPath,
       defaultDir: options.defaultDir,
     });
+  const assets = options.assets ?? new AssetStore(workspace);
 
   const app = new Hono();
 
@@ -36,7 +40,7 @@ export function createApp(options: CreateAppOptions = {}): {
   app.onError((err, c) => {
     if (err instanceof WorkspaceError) {
       const body: ApiErrorResponse = { error: err.message, code: err.code };
-      return c.json(body, err.status as 400 | 404 | 500);
+      return c.json(body, err.status as 400 | 404 | 416 | 500);
     }
     console.error("Unhandled server error:", err);
     const body: ApiErrorResponse = { error: "Internal server error" };
@@ -87,7 +91,76 @@ export function createApp(options: CreateAppOptions = {}): {
     return c.json(canvas);
   });
 
-  return { app, workspace };
+  app.post("/api/assets", async (c) => {
+    const formData = await c.req.formData();
+    const file = formData.get("file");
+    if (!(file instanceof File)) {
+      const err: ApiErrorResponse = { error: "Missing multipart 'file' field", code: "MISSING_FILE" };
+      return c.json(err, 400);
+    }
+    const arrayBuffer = await file.arrayBuffer();
+    const meta = await assets.saveAsset({
+      data: Buffer.from(arrayBuffer),
+      originalName: file.name || "upload.bin",
+      mimeType: file.type || "application/octet-stream",
+    });
+    return c.json(meta, 201);
+  });
+
+  app.get("/api/assets/:id", async (c) => {
+    const id = c.req.param("id");
+    const range = c.req.header("range");
+    const streamed = await assets.getAsset(id, range);
+    return new Response(streamed.body, {
+      status: streamed.status,
+      headers: streamed.headers,
+    });
+  });
+
+  app.get("/api/assets/:id/thumb", async (c) => {
+    const id = c.req.param("id");
+    const rawSize = c.req.query("size") ?? "sm";
+    if (rawSize !== "sm" && rawSize !== "md" && rawSize !== "cover") {
+      const err: ApiErrorResponse = { error: "Invalid thumbnail size", code: "INVALID_THUMB_SIZE" };
+      return c.json(err, 400);
+    }
+    const streamed = await assets.getThumbnail(id, rawSize as ThumbnailSize);
+    return new Response(streamed.body, {
+      status: streamed.status,
+      headers: streamed.headers,
+    });
+  });
+
+  app.post("/api/assets/:id/cover", async (c) => {
+    const id = c.req.param("id");
+    const contentType = c.req.header("content-type") ?? "";
+    let data: Buffer;
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await c.req.formData();
+      const file = formData.get("file");
+      if (!(file instanceof File)) {
+        const err: ApiErrorResponse = { error: "Missing multipart 'file' field", code: "MISSING_FILE" };
+        return c.json(err, 400);
+      }
+      data = Buffer.from(await file.arrayBuffer());
+    } else {
+      data = Buffer.from(await c.req.arrayBuffer());
+    }
+    if (data.byteLength === 0) {
+      const err: ApiErrorResponse = { error: "Empty cover payload", code: "EMPTY_COVER" };
+      return c.json(err, 400);
+    }
+    const result = await assets.saveCover(id, data);
+    return c.json(result, 201);
+  });
+
+  app.delete("/api/assets/:id", async (c) => {
+    const id = c.req.param("id");
+    const result = await assets.deleteAsset(id);
+    return c.json(result);
+  });
+
+  return { app, workspace, assets };
 }
 
 function parseCliArgs(argv: string[]): { dir?: string; port: number } {
