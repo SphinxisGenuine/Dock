@@ -250,7 +250,9 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&#(\d+);/g, (_, num: string) => {
       const code = Number.parseInt(num, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : _;
     })
     .trim();
 }

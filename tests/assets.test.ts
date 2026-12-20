@@ -148,4 +148,23 @@ describe("AssetStore & /api/assets/*", () => {
     const res3 = await app.request("/api/assets/short");
     expect(res3.status).toBe(400);
   });
+
+  it("sandboxes uploaded SVGs and forces attachment disposition", async () => {
+    const root = await makeTempDir("parking-svg-");
+    const { app, workspace } = createApp({
+      configPath: path.join(root, "config.json"),
+      defaultDir: path.join(root, "Board"),
+    });
+    await workspace.initWorkspace();
+
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array(svg)], "xss.svg", { type: "image/svg+xml" }));
+    const meta = (await (await app.request("/api/assets", { method: "POST", body: form })).json()) as AssetMeta;
+
+    const getRes = await app.request(`/api/assets/${meta.id}`);
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get("content-security-policy")).toContain("sandbox");
+    expect(getRes.headers.get("content-disposition")).toContain("attachment");
+  });
 });

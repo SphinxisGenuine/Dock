@@ -7,6 +7,7 @@ import {
   type CanvasResponse,
   type RecentFolderEntry,
   type RecentFoldersResponse,
+  type SaveCanvasResponse,
 } from "../shared/canvas";
 
 const CONFIG_DIR_NAME = ".parking";
@@ -79,6 +80,16 @@ function normalizeFolderPath(rawPath: string): string {
   return path.resolve(expanded);
 }
 
+function isSafeHttpUrl(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function isValidCanvasDocument(value: unknown): value is CanvasDocument {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const doc = value as Record<string, unknown>;
@@ -101,6 +112,14 @@ export function isValidCanvasDocument(value: unknown): value is CanvasDocument {
   if (!doc.preferences || typeof doc.preferences !== "object") return false;
   if (!doc.elements || typeof doc.elements !== "object" || Array.isArray(doc.elements)) return false;
   if (!Array.isArray(doc.zOrder) || !doc.zOrder.every((id) => typeof id === "string")) return false;
+  // Validate individual element shapes & reject dangerous link URL schemes
+  const elements = doc.elements as Record<string, unknown>;
+  for (const rawEl of Object.values(elements)) {
+    if (!rawEl || typeof rawEl !== "object" || Array.isArray(rawEl)) return false;
+    const el = rawEl as Record<string, unknown>;
+    if (typeof el.id !== "string" || typeof el.type !== "string") return false;
+    if (el.type === "link" && !isSafeHttpUrl(el.url)) return false;
+  }
   if (!doc.assets || typeof doc.assets !== "object" || Array.isArray(doc.assets)) return false;
   if (
     !doc.pdfReadingState ||
@@ -110,6 +129,18 @@ export function isValidCanvasDocument(value: unknown): value is CanvasDocument {
     return false;
   }
   return true;
+}
+
+function dedupeZOrder(doc: CanvasDocument): CanvasDocument {
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const id of doc.zOrder) {
+    if (!seen.has(id) && doc.elements[id] !== undefined) {
+      seen.add(id);
+      clean.push(id);
+    }
+  }
+  return clean.length === doc.zOrder.length ? doc : { ...doc, zOrder: clean };
 }
 
 /**
@@ -317,24 +348,25 @@ export class WorkspaceManager {
     return {
       folderPath: ws.folderPath,
       label: ws.label,
-      document: parsed,
+      document: dedupeZOrder(parsed),
     };
   }
 
-  async saveCanvas(document: unknown): Promise<CanvasResponse> {
+  async saveCanvas(document: unknown): Promise<SaveCanvasResponse> {
     if (!isValidCanvasDocument(document)) {
       throw new WorkspaceError("Invalid canvas document payload", 400, "INVALID_CANVAS_PAYLOAD");
     }
     const ws = this.getActiveWorkspace();
-    const stamped: CanvasDocument = {
+    const updatedAt = new Date().toISOString();
+    const stamped = dedupeZOrder({
       ...document,
-      updatedAt: new Date().toISOString(),
-    };
+      updatedAt,
+    });
     await this.enqueueWrite(ws.canvasPath, () => atomicWriteJson(ws.canvasPath, stamped));
     return {
-      folderPath: ws.folderPath,
+      ok: true,
       label: ws.label,
-      document: stamped,
+      updatedAt,
     };
   }
 }

@@ -122,6 +122,34 @@ describe("WorkspaceManager", () => {
       body: JSON.stringify(updated),
     });
     expect(putRes.status).toBe(200);
+    const putBody = (await putRes.json()) as { ok: boolean; label: string; updatedAt: string };
+    expect(putBody.ok).toBe(true);
+    expect(putBody.label).toBe("BoardA");
+    expect("document" in putBody).toBe(false);
+
+    // Reject javascript: URLs inside link elements
+    const badLinkDoc = createEmptyCanvas("Bad link");
+    badLinkDoc.elements["bad"] = {
+      id: "bad",
+      type: "link",
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 100,
+      opacity: 1,
+      url: "javascript:alert(1)",
+      platform: "generic",
+      metaStatus: "fallback",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    badLinkDoc.zOrder.push("bad");
+    const badLinkRes = await app.request("/api/canvas", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(badLinkDoc),
+    });
+    expect(badLinkRes.status).toBe(400);
 
     const badPut = await app.request("/api/canvas", {
       method: "PUT",

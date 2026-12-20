@@ -194,6 +194,12 @@ export interface CanvasResponse {
   document: CanvasDocument;
 }
 
+export interface SaveCanvasResponse {
+  ok: true;
+  label: string;
+  updatedAt: string;
+}
+
 export interface RecentFolderEntry {
   path: string;
   label: string;

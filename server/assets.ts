@@ -17,8 +17,10 @@ const THUMB_WIDTHS: Record<"sm" | "md", number> = {
 };
 
 const COVER_MAX_WIDTH = 640;
+const MAX_INPUT_PIXELS = 40_000_000; // 40MP cap against decompression bombs
 
 const RASTER_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".tif", ".tiff"]);
+const INLINE_SAFE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".tif", ".tiff", ".pdf"]);
 
 const MIME_TO_EXT: Record<string, string> = {
   "image/png": ".png",
@@ -95,6 +97,16 @@ function inferMimeType(ext: string): string {
   return EXT_TO_MIME[ext.toLowerCase()] ?? "application/octet-stream";
 }
 
+async function verifyRealContained(baseDir: string, targetPath: string): Promise<string> {
+  const realBase = await fs.realpath(baseDir);
+  const realTarget = await fs.realpath(targetPath);
+  const rel = path.relative(realBase, realTarget);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new WorkspaceError("Invalid asset path", 400, "PATH_TRAVERSAL");
+  }
+  return realTarget;
+}
+
 async function atomicWriteBinary(targetPath: string, data: Buffer): Promise<void> {
   const dir = path.dirname(targetPath);
   await fs.mkdir(dir, { recursive: true });
@@ -102,7 +114,16 @@ async function atomicWriteBinary(targetPath: string, data: Buffer): Promise<void
     dir,
     `.${path.basename(targetPath)}.${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`
   );
-  await fs.writeFile(tmpPath, data);
+  const handle = await fs.open(tmpPath, "w");
+  try {
+    await handle.writeFile(data);
+    await handle.sync();
+  } catch (err) {
+    await handle.close().catch(() => undefined);
+    await fs.unlink(tmpPath).catch(() => undefined);
+    throw err;
+  }
+  await handle.close();
   try {
     await fs.rename(tmpPath, targetPath);
   } catch (err) {
@@ -143,19 +164,46 @@ function parseRangeHeader(
 }
 
 export class AssetStore {
+  private cachedAssetsDir: string | null = null;
+  private readonly fileIndex = new Map<string, string>();
+
   constructor(private readonly workspace: WorkspaceManager) {}
+
+  private ensureIndexFor(assetsDir: string): void {
+    if (this.cachedAssetsDir !== assetsDir) {
+      this.cachedAssetsDir = assetsDir;
+      this.fileIndex.clear();
+    }
+  }
 
   private async findAssetFile(id: string): Promise<{ fileName: string; fullPath: string; ext: string }> {
     const safeId = assertValidAssetId(id);
     const ws = this.workspace.getActiveWorkspace();
+    this.ensureIndexFor(ws.assetsDir);
+
+    let match = this.fileIndex.get(safeId);
+    if (match) {
+      const candidatePath = resolveContained(ws.assetsDir, match);
+      try {
+        const realPath = await verifyRealContained(ws.assetsDir, candidatePath);
+        return { fileName: match, fullPath: realPath, ext: path.extname(match).toLowerCase() };
+      } catch (err) {
+        if (err instanceof WorkspaceError && err.code === "PATH_TRAVERSAL") throw err;
+        this.fileIndex.delete(safeId);
+        match = undefined;
+      }
+    }
+
     const entries = await fs.readdir(ws.assetsDir);
     const prefix = `${safeId}.`;
-    const match = entries.find((name) => name.startsWith(prefix) && !name.endsWith(".tmp"));
+    match = entries.find((name) => name.startsWith(prefix) && !name.endsWith(".tmp"));
     if (!match) {
       throw new WorkspaceError("Asset not found", 404, "ASSET_NOT_FOUND");
     }
-    const fullPath = resolveContained(ws.assetsDir, match);
-    return { fileName: match, fullPath, ext: path.extname(match).toLowerCase() };
+    this.fileIndex.set(safeId, match);
+    const candidatePath = resolveContained(ws.assetsDir, match);
+    const realPath = await verifyRealContained(ws.assetsDir, candidatePath);
+    return { fileName: match, fullPath: realPath, ext: path.extname(match).toLowerCase() };
   }
 
   private async generateThumb(
@@ -169,7 +217,7 @@ export class AssetStore {
     const targetPath = resolveContained(ws.cacheDir, targetName);
     const width = THUMB_WIDTHS[size];
 
-    const output = await sharp(sourcePath, { failOn: "none" })
+    const output = await sharp(sourcePath, { failOn: "none", limitInputPixels: MAX_INPUT_PIXELS })
       .rotate()
       .resize({ width, withoutEnlargement: true })
       .webp({ quality: size === "sm" ? 78 : 84 })
@@ -183,6 +231,7 @@ export class AssetStore {
     const ws = this.workspace.getActiveWorkspace();
     await fs.mkdir(ws.assetsDir, { recursive: true });
     await fs.mkdir(ws.cacheDir, { recursive: true });
+    this.ensureIndexFor(ws.assetsDir);
 
     const id = crypto.randomUUID();
     const ext = pickExtension(input.originalName, input.mimeType);
@@ -190,6 +239,7 @@ export class AssetStore {
     const fullPath = resolveContained(ws.assetsDir, fileName);
 
     await atomicWriteBinary(fullPath, input.data);
+    this.fileIndex.set(id, fileName);
 
     const meta: AssetMeta = {
       id,
@@ -202,7 +252,7 @@ export class AssetStore {
 
     if (RASTER_EXTS.has(ext)) {
       try {
-        const info = await sharp(fullPath, { failOn: "none" }).metadata();
+        const info = await sharp(fullPath, { failOn: "none", limitInputPixels: MAX_INPUT_PIXELS }).metadata();
         if (info.width) meta.width = info.width;
         if (info.height) meta.height = info.height;
         await Promise.all([
@@ -218,16 +268,21 @@ export class AssetStore {
   }
 
   async getAsset(id: string, rangeHeader?: string | null): Promise<StreamedAsset> {
-    const { fullPath, ext } = await this.findAssetFile(id);
+    const { fileName, fullPath, ext } = await this.findAssetFile(id);
     const stat = await fs.stat(fullPath);
     const totalSize = stat.size;
     const mimeType = inferMimeType(ext);
+    const isInlineSafe = INLINE_SAFE_EXTS.has(ext);
 
     const baseHeaders: Record<string, string> = {
       "Content-Type": mimeType,
       "Accept-Ranges": "bytes",
       "Cache-Control": "private, max-age=31536000, immutable",
       "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox; default-src 'none'",
+      ...(isInlineSafe
+        ? {}
+        : { "Content-Disposition": `attachment; filename="${fileName.replace(/["\\\r\n]/g, "_")}"` }),
     };
 
     if (rangeHeader && totalSize > 0) {
@@ -305,7 +360,7 @@ export class AssetStore {
     await fs.mkdir(ws.cacheDir, { recursive: true });
     const targetPath = resolveContained(ws.cacheDir, `${safeId}-cover.webp`);
 
-    const webp = await sharp(data, { failOn: "none" })
+    const webp = await sharp(data, { failOn: "none", limitInputPixels: MAX_INPUT_PIXELS })
       .resize({ width: COVER_MAX_WIDTH, withoutEnlargement: true })
       .webp({ quality: 84 })
       .toBuffer();
@@ -320,6 +375,7 @@ export class AssetStore {
     const ws = this.workspace.getActiveWorkspace();
 
     await fs.unlink(fullPath);
+    this.fileIndex.delete(safeId);
     await Promise.all(
       (["sm", "md", "cover"] as const).map((size) => {
         const thumbPath = resolveContained(ws.cacheDir, `${safeId}-${size}.webp`);

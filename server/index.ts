@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { AssetStore, type ThumbnailSize } from "./assets";
 import { LinkPreviewService, type LinkPreviewDeps } from "./linkPreview";
 import {
@@ -47,6 +47,16 @@ function isAllowedOriginHeader(originHeader: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+const MAX_CANVAS_BYTES = 25 * 1024 * 1024;
+const MAX_ASSET_BYTES = 250 * 1024 * 1024;
+const MAX_COVER_BYTES = 5 * 1024 * 1024;
+
+function exceedsContentLength(header: string | undefined, maxBytes: number): boolean {
+  if (!header) return false;
+  const parsed = Number.parseInt(header, 10);
+  return Number.isFinite(parsed) && parsed > maxBytes;
 }
 
 export interface CreateAppOptions extends WorkspaceOptions {
@@ -140,9 +150,16 @@ export function createApp(options: CreateAppOptions = {}): {
   });
 
   app.put("/api/canvas", async (c) => {
+    if (exceedsContentLength(c.req.header("content-length"), MAX_CANVAS_BYTES)) {
+      return c.json({ error: "Canvas payload too large", code: "PAYLOAD_TOO_LARGE" } satisfies ApiErrorResponse, 413);
+    }
+    const rawText = await c.req.text();
+    if (Buffer.byteLength(rawText, "utf8") > MAX_CANVAS_BYTES) {
+      return c.json({ error: "Canvas payload too large", code: "PAYLOAD_TOO_LARGE" } satisfies ApiErrorResponse, 413);
+    }
     let payload: unknown;
     try {
-      payload = await c.req.json();
+      payload = JSON.parse(rawText);
     } catch {
       const body: ApiErrorResponse = { error: "Invalid JSON body", code: "INVALID_JSON" };
       return c.json(body, 400);
@@ -174,11 +191,17 @@ export function createApp(options: CreateAppOptions = {}): {
   });
 
   app.post("/api/assets", async (c) => {
+    if (exceedsContentLength(c.req.header("content-length"), MAX_ASSET_BYTES)) {
+      return c.json({ error: "Asset exceeds max upload size", code: "PAYLOAD_TOO_LARGE" } satisfies ApiErrorResponse, 413);
+    }
     const formData = await c.req.formData();
     const file = formData.get("file");
     if (!(file instanceof File)) {
       const err: ApiErrorResponse = { error: "Missing multipart 'file' field", code: "MISSING_FILE" };
       return c.json(err, 400);
+    }
+    if (file.size > MAX_ASSET_BYTES) {
+      return c.json({ error: "Asset exceeds max upload size", code: "PAYLOAD_TOO_LARGE" } satisfies ApiErrorResponse, 413);
     }
     const arrayBuffer = await file.arrayBuffer();
     const meta = await assets.saveAsset({
@@ -214,6 +237,9 @@ export function createApp(options: CreateAppOptions = {}): {
   });
 
   app.post("/api/assets/:id/cover", async (c) => {
+    if (exceedsContentLength(c.req.header("content-length"), MAX_COVER_BYTES)) {
+      return c.json({ error: "Cover payload too large", code: "PAYLOAD_TOO_LARGE" } satisfies ApiErrorResponse, 413);
+    }
     const id = c.req.param("id");
     const contentType = c.req.header("content-type") ?? "";
     let data: Buffer;
@@ -224,9 +250,15 @@ export function createApp(options: CreateAppOptions = {}): {
         const err: ApiErrorResponse = { error: "Missing multipart 'file' field", code: "MISSING_FILE" };
         return c.json(err, 400);
       }
+      if (file.size > MAX_COVER_BYTES) {
+        return c.json({ error: "Cover payload too large", code: "PAYLOAD_TOO_LARGE" } satisfies ApiErrorResponse, 413);
+      }
       data = Buffer.from(await file.arrayBuffer());
     } else {
       data = Buffer.from(await c.req.arrayBuffer());
+    }
+    if (data.byteLength > MAX_COVER_BYTES) {
+      return c.json({ error: "Cover payload too large", code: "PAYLOAD_TOO_LARGE" } satisfies ApiErrorResponse, 413);
     }
     if (data.byteLength === 0) {
       const err: ApiErrorResponse = { error: "Empty cover payload", code: "EMPTY_COVER" };
@@ -258,8 +290,9 @@ export function createApp(options: CreateAppOptions = {}): {
     return c.json(preview);
   });
 
-  // Static production frontend serving (when dist/ exists)
-  const distDir = path.resolve(process.cwd(), "dist");
+  // Static production frontend serving resolved relative to server module (fallback cwd/dist)
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const distDir = path.resolve(moduleDir, "../dist");
   const mimeMap: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -284,14 +317,24 @@ export function createApp(options: CreateAppOptions = {}): {
       return c.text("Forbidden", 403);
     }
     try {
-      const stat = await fs.stat(resolved);
+      const [realBase, realTarget] = await Promise.all([
+        fs.realpath(distDir),
+        fs.realpath(resolved),
+      ]);
+      const realRel = path.relative(realBase, realTarget);
+      if (realRel.startsWith("..") || path.isAbsolute(realRel)) {
+        return c.text("Forbidden", 403);
+      }
+      const stat = await fs.stat(realTarget);
       if (stat.isFile()) {
-        const data = await fs.readFile(resolved);
-        const ext = path.extname(resolved).toLowerCase();
+        const data = await fs.readFile(realTarget);
+        const ext = path.extname(realTarget).toLowerCase();
+        const isHashedAsset = reqPath.startsWith("/assets/");
         return new Response(new Uint8Array(data), {
           status: 200,
           headers: {
             "Content-Type": mimeMap[ext] ?? "application/octet-stream",
+            "Cache-Control": isHashedAsset ? "public, max-age=31536000, immutable" : "no-cache",
             "X-Content-Type-Options": "nosniff",
           },
         });
@@ -305,6 +348,7 @@ export function createApp(options: CreateAppOptions = {}): {
         status: 200,
         headers: {
           "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-cache",
           "X-Content-Type-Options": "nosniff",
         },
       });
