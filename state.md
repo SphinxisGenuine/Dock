@@ -24,10 +24,10 @@
 ## 2. Current Snapshot
 
 - **Project phase:** Active implementation.
-- **Completed tickets:** `6 / 11`
-- **In progress:** `T-06` (`[FRONTEND]`) — Agent Session 1
+- **Completed tickets:** `7 / 11`
+- **In progress:** `T-07` (`[FRONTEND]`) — Agent Session 1
 - **Next ready ticket(s):**
-  - `T-07`, `T-09` (unblocked by `T-02` + `T-05`)
+  - `T-08`, `T-09` (blocked on `T-07`)
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -47,8 +47,8 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-03` | `[BACKEND]` | SSRF-safe link preview & local thumbnail caching | `T-02` | `DONE` | Agent Session 1 | `typecheck`, `test` (15/15), `build` | `SPEC.md` §§ 5.2, 7 |
 | `T-04` | `[FRONTEND]` | App shell, API client, store, auto-save, theme & folder dialog | `T-01` | `DONE` | Agent Session 1 | `typecheck`, `test` (18/18), `build` | `SPEC.md` §§ 2, 3, 4, 5.5, 7 |
 | `T-05` | `[FRONTEND]` | Hybrid Canvas engine, pan/zoom, spatial index & Undo/Redo | `T-04` | `DONE` | Agent Session 1 | `typecheck`, `test` (22/22), `build` | `SPEC.md` §§ 2, 4, 5.3, 5.5, 6 |
-| `T-06` | `[FRONTEND]` | Drawing & writing: shapes, sketchy cache, pen, eraser, text, notes | `T-05` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 4, 5.3, 6 |
-| `T-07` | `[FRONTEND]` | Universal paste/drop (images, files, text) & cached mip rendering | `T-02`, `T-05` | `TODO` | — | — | `SPEC.md` §§ 5.1, 6, 7 |
+| `T-06` | `[FRONTEND]` | Drawing & writing: shapes, sketchy cache, pen, eraser, text, notes | `T-05` | `DONE` | Agent Session 1 | `typecheck`, `test` (23/23), `build` | `SPEC.md` §§ 4, 5.3, 6 |
+| `T-07` | `[FRONTEND]` | Universal paste/drop (images, files, text) & cached mip rendering | `T-02`, `T-05` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 5.1, 6, 7 |
 | `T-08` | `[FRONTEND]` | Smart link cards (YouTube, Reddit, X, generic) & offline fallback | `T-03`, `T-07` | `TODO` | — | — | `SPEC.md` §§ 5.1, 5.2, 6, 7 |
 | `T-09` | `[FRONTEND]` | PDF cards, cover gen & book reader (tab + floating panel) | `T-02`, `T-05`, `T-07` | `TODO` | — | — | `SPEC.md` §§ 4, 5.1, 5.4, 6, 7 |
 | `T-10` | `[FRONTEND]` | `Ctrl+K` search palette, minimap & 1,000-item perf pass | `T-06`, `T-08`, `T-09` | `TODO` | — | — | `SPEC.md` §§ 5.5, 6, 10 |
@@ -125,3 +125,8 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 - **Changes:** Added `src/lib/geometry.ts` (transforms, bounds, cursor-anchored zoom, hit tests, aspect-locked resize), `src/canvas/spatialIndex.ts` (`rbush` wrapper with fast sync/upsert/remove/query), deep `src/canvas/CanvasEngine.ts` (RAF-coalesced DPR canvas, fading dot grid, marquee/move/resize/pan/zoom/keyboard shortcuts, focus highlight ring), `src/canvas/CanvasViewport.tsx` (virtualized DOM overlay slot). Mounted in `src/App.tsx`. Added `tests/spatialIndex.test.ts`.
 - **Verification:** `npm run typecheck` (passed), `npm test` (22/22 passed), `npm run build` (`dist/` 6.63s + `dist-server/index.js` 25ms).
 - **Next ready tickets:** `T-06`, `T-07` (`[FRONTEND]`).
+
+### 2026-12-20 — `T-06` `[FRONTEND]` Completed
+- **Changes:** Added `src/canvas/roughCache.ts`, `src/lib/markdown.tsx` (zero-raw-HTML React Markdown renderer), `src/components/Toolbar.tsx`, `src/components/TextEditorOverlay.tsx`, `src/components/NoteCardOverlay.tsx`, and extended `src/canvas/CanvasEngine.ts` with all 11 tools, `roughjs` sketchy/clean shapes & arrows, `perfect-freehand` strokes, drag-to-erase preview, and double-click text/note editing. Added `tests/roughCache.test.ts`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (23/23 passed), `npm run build` (`dist/` 4.06s + `dist-server/index.js` 18ms).
+- **Next ready ticket:** `T-07` `[FRONTEND]`.

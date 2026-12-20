@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { CanvasEngine } from "./canvas/CanvasEngine";
 import { CanvasViewport } from "./canvas/CanvasViewport";
 import { FolderDialog } from "./components/FolderDialog";
+import { NoteCardOverlay } from "./components/NoteCardOverlay";
+import { TextEditorOverlay } from "./components/TextEditorOverlay";
+import { Toolbar } from "./components/Toolbar";
 import { TopBar } from "./components/TopBar";
 import { useCanvasStore } from "./store/canvasStore";
 
@@ -10,6 +13,9 @@ export function App() {
   const loadError = useCanvasStore((s) => s.loadError);
   const folderPath = useCanvasStore((s) => s.folderPath);
   const folderLabel = useCanvasStore((s) => s.folderLabel);
+  const canvasDoc = useCanvasStore((s) => s.document);
+  const selectedIds = useCanvasStore((s) => s.selectedIds);
+  const editingId = useCanvasStore((s) => s.editingId);
   const theme = useCanvasStore((s) => s.theme);
   const saveStatus = useCanvasStore((s) => s.saveStatus);
   const saveError = useCanvasStore((s) => s.saveError);
@@ -30,13 +36,9 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
-    const onBeforeUnload = () => {
-      void flushSave();
-    };
+    const onBeforeUnload = () => void flushSave();
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        void flushSave();
-      }
+      if (document.visibilityState === "hidden") void flushSave();
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -45,6 +47,8 @@ export function App() {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [flushSave]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   return (
     <div className="app-shell">
@@ -64,9 +68,7 @@ export function App() {
       />
 
       <main className="app-main">
-        {loadState === "loading" && (
-          <div className="empty-state">Loading canvas…</div>
-        )}
+        {loadState === "loading" && <div className="empty-state">Loading canvas…</div>}
         {loadState === "error" && (
           <div className="empty-state">
             <p className="error-text" style={{ fontSize: 14 }}>
@@ -77,7 +79,34 @@ export function App() {
             </button>
           </div>
         )}
-        {loadState === "ready" && <CanvasViewport engine={engine} />}
+        {loadState === "ready" && (
+          <CanvasViewport
+            engine={engine}
+            renderOverlay={(visibleIds) => {
+              if (!canvasDoc) return null;
+              return visibleIds.map((id) => {
+                const el = canvasDoc.elements[id];
+                if (!el) return null;
+                if (el.type === "note") {
+                  return (
+                    <NoteCardOverlay
+                      key={el.id}
+                      element={el}
+                      isEditing={editingId === el.id}
+                      isSelected={selectedSet.has(el.id)}
+                    />
+                  );
+                }
+                if (el.type === "text" && editingId === el.id) {
+                  return <TextEditorOverlay key={el.id} element={el} />;
+                }
+                return null;
+              });
+            }}
+          >
+            <Toolbar />
+          </CanvasViewport>
+        )}
       </main>
 
       <FolderDialog

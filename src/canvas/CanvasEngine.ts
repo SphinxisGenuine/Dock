@@ -1,4 +1,16 @@
-import type { CameraState, CanvasDocument, CanvasElement } from "../../shared/canvas";
+import { getStroke } from "perfect-freehand";
+import rough from "roughjs";
+import type { RoughCanvas } from "roughjs/bin/canvas";
+import type {
+  CameraState,
+  CanvasDocument,
+  CanvasElement,
+  ConnectorElement,
+  NoteElement,
+  ShapeElement,
+  StrokeElement,
+  TextElement,
+} from "../../shared/canvas";
 import {
   getElementBounds,
   getResizeHandles,
@@ -17,6 +29,7 @@ import {
   type Rect,
 } from "../lib/geometry";
 import { useCanvasStore, type ThemeMode, type ToolId } from "../store/canvasStore";
+import { RoughDrawableCache } from "./roughCache";
 import { SpatialIndex } from "./spatialIndex";
 
 export interface CanvasSnapshot {
@@ -40,13 +53,74 @@ type InteractionState =
       startRect: Rect;
       lockAspect: boolean;
       coalesceKey: string;
+    }
+  | {
+      mode: "draw-shape";
+      id: string;
+      kind: "rectangle" | "ellipse" | "diamond";
+      startWorld: Point;
+      created: boolean;
+    }
+  | {
+      mode: "draw-connector";
+      id: string;
+      kind: "line" | "arrow";
+      startWorld: Point;
+      created: boolean;
+    }
+  | {
+      mode: "draw-stroke";
+      id: string;
+      origin: Point;
+      points: Array<[number, number, number?]>;
+    }
+  | {
+      mode: "erase";
+      pendingIds: Set<string>;
+      trail: Point[];
     };
 
 const OVERSCAN_PX = 240;
 
+function randomSeed(): number {
+  return Math.floor(Math.random() * 2147483647) + 1;
+}
+
+function traceFreehandPath(ctx: CanvasRenderingContext2D, outline: number[][]): void {
+  if (outline.length === 0) return;
+  const first = outline[0]!;
+  ctx.beginPath();
+  ctx.moveTo(first[0]!, first[1]!);
+  for (let i = 1; i < outline.length; i += 1) {
+    const curr = outline[i]!;
+    const next = outline[(i + 1) % outline.length]!;
+    const midX = (curr[0]! + next[0]!) / 2;
+    const midY = (curr[1]! + next[1]!) / 2;
+    ctx.quadraticCurveTo(curr[0]!, curr[1]!, midX, midY);
+  }
+  ctx.closePath();
+}
+
+function drawArrowhead(
+  ctx: CanvasRenderingContext2D,
+  from: Point,
+  to: Point,
+  strokeWidth: number
+): void {
+  const angle = Math.atan2(to.y - from.y, to.x - from.x);
+  const headLen = Math.max(10, strokeWidth * 4.5);
+  ctx.beginPath();
+  ctx.moveTo(to.x, to.y);
+  ctx.lineTo(to.x - headLen * Math.cos(angle - Math.PI / 6), to.y - headLen * Math.sin(angle - Math.PI / 6));
+  ctx.moveTo(to.x, to.y);
+  ctx.lineTo(to.x - headLen * Math.cos(angle + Math.PI / 6), to.y - headLen * Math.sin(angle + Math.PI / 6));
+  ctx.stroke();
+}
+
 export class CanvasEngine {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
+  private roughCanvas: RoughCanvas | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private width = 1;
   private height = 1;
@@ -54,6 +128,7 @@ export class CanvasEngine {
   private rafId: number | null = null;
 
   private readonly spatialIndex = new SpatialIndex();
+  private readonly roughCache = new RoughDrawableCache();
   private snapshot: CanvasSnapshot | null = null;
   private visibleIds: string[] = [];
   private visibleKey = "";
@@ -63,9 +138,8 @@ export class CanvasEngine {
   private highlightUntil = 0;
 
   private onVisibleChange: ((ids: string[]) => void) | null = null;
-  private lastViewportKey = "";
 
-  // Extension hooks populated by later slices (T-06, T-07, T-08, T-09)
+  // Extension hooks populated by later slices (T-07, T-08, T-09)
   renderElementHook:
     | ((ctx: CanvasRenderingContext2D, el: CanvasElement, theme: ThemeMode, zoom: number) => boolean)
     | null = null;
@@ -73,6 +147,7 @@ export class CanvasEngine {
   mount(canvasEl: HTMLCanvasElement, onVisibleChange?: (ids: string[]) => void): void {
     this.canvas = canvasEl;
     this.ctx = canvasEl.getContext("2d");
+    this.roughCanvas = rough.canvas(canvasEl);
     this.onVisibleChange = onVisibleChange ?? null;
 
     this.resize();
@@ -82,6 +157,7 @@ export class CanvasEngine {
     }
 
     canvasEl.addEventListener("pointerdown", this.handlePointerDown);
+    canvasEl.addEventListener("dblclick", this.handleDoubleClick);
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
     canvasEl.addEventListener("wheel", this.handleWheel, { passive: false });
@@ -101,6 +177,7 @@ export class CanvasEngine {
 
     if (this.canvas) {
       this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
+      this.canvas.removeEventListener("dblclick", this.handleDoubleClick);
       this.canvas.removeEventListener("wheel", this.handleWheel);
     }
     window.removeEventListener("pointermove", this.handlePointerMove);
@@ -109,6 +186,7 @@ export class CanvasEngine {
     window.removeEventListener("keyup", this.handleKeyUp);
     this.canvas = null;
     this.ctx = null;
+    this.roughCanvas = null;
   }
 
   sync(snapshot: CanvasSnapshot): void {
@@ -229,17 +307,12 @@ export class CanvasEngine {
     if (!this.snapshot) return;
     const vp = this.getViewportWorldRect();
     const queried = new Set(this.spatialIndex.queryRect(vp));
-    // Preserve z-order
     const ordered = this.snapshot.document.zOrder.filter((id) => queried.has(id));
     const key = ordered.join(",");
     if (key !== this.visibleKey) {
       this.visibleKey = key;
       this.visibleIds = ordered;
       this.onVisibleChange?.(ordered);
-    }
-    const vpKey = `${Math.round(vp.x)},${Math.round(vp.y)},${this.snapshot.document.camera.zoom.toFixed(3)}`;
-    if (vpKey !== this.lastViewportKey) {
-      this.lastViewportKey = vpKey;
     }
   }
 
@@ -256,50 +329,106 @@ export class CanvasEngine {
     const snap = this.snapshot;
     if (!ctx || !snap) return;
 
-    const { document: doc, theme, selectedIds } = snap;
+    const { document: doc, theme, selectedIds, editingId } = snap;
     const cam = doc.camera;
+    const erasingSet = this.interaction.mode === "erase" ? this.interaction.pendingIds : null;
 
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // Background fill
     ctx.fillStyle = theme === "dark" ? "#141518" : "#f7f8fa";
     ctx.fillRect(0, 0, this.width, this.height);
 
-    // Subtle fading dot grid
     if (doc.preferences.showGrid) {
       this.drawDotGrid(ctx, cam, theme);
     }
 
-    // World space transform
     ctx.save();
     ctx.scale(cam.zoom, cam.zoom);
     ctx.translate(-cam.x, -cam.y);
 
-    // Draw visible elements in z-order
     for (const id of this.visibleIds) {
       const el = doc.elements[id];
       if (!el) continue;
+
+      const isErasing = erasingSet?.has(id) ?? false;
+      ctx.save();
+      if (isErasing) ctx.globalAlpha = el.opacity * 0.25;
+      else ctx.globalAlpha = el.opacity;
+
       if (this.renderElementHook && this.renderElementHook(ctx, el, theme, cam.zoom)) {
+        ctx.restore();
         continue;
       }
-      this.drawFallbackElement(ctx, el, theme);
+
+      if (el.type === "shape") {
+        this.drawShape(ctx, el);
+      } else if (el.type === "connector") {
+        this.drawConnector(ctx, el);
+      } else if (el.type === "stroke") {
+        this.drawStroke(ctx, el);
+      } else if (el.type === "text") {
+        if (el.id !== editingId) this.drawText(ctx, el);
+      } else if (el.type === "note") {
+        // Note cards are rendered crisply by NoteCardOverlay
+      } else {
+        this.drawFallbackElement(ctx, el, theme);
+      }
+      ctx.restore();
+    }
+
+    // Active live freehand stroke preview
+    if (this.interaction.mode === "draw-stroke") {
+      const style = useCanvasStore.getState().style;
+      const previewStroke: StrokeElement = {
+        id: this.interaction.id,
+        type: "stroke",
+        x: this.interaction.origin.x,
+        y: this.interaction.origin.y,
+        width: 1,
+        height: 1,
+        opacity: style.opacity,
+        points: this.interaction.points,
+        strokeColor: style.strokeColor,
+        strokeWidth: style.strokeWidth,
+        createdAt: "",
+        updatedAt: "",
+      };
+      ctx.save();
+      ctx.globalAlpha = style.opacity;
+      this.drawStroke(ctx, previewStroke);
+      ctx.restore();
+    }
+
+    // Eraser trail
+    if (this.interaction.mode === "erase" && this.interaction.trail.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = theme === "dark" ? "rgba(255,255,255,0.45)" : "rgba(15,23,42,0.3)";
+      ctx.lineWidth = 6 / cam.zoom;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      const first = this.interaction.trail[0]!;
+      ctx.moveTo(first.x, first.y);
+      for (let i = 1; i < this.interaction.trail.length; i += 1) {
+        const p = this.interaction.trail[i]!;
+        ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Selection outlines & resize handles
-    const selectedSet = new Set(selectedIds);
     const selectedBounds: Rect[] = [];
-    for (const id of selectedSet) {
+    for (const id of selectedIds) {
       const el = doc.elements[id];
-      if (!el) continue;
+      if (!el || id === editingId) continue;
       selectedBounds.push(getElementBounds(el));
     }
 
     if (selectedBounds.length === 1) {
-      const onlyId = selectedIds[0]!;
-      const onlyEl = doc.elements[onlyId];
-      const r = selectedBounds[0]!;
-      this.drawSelectionBox(ctx, r, cam.zoom, onlyEl?.type !== "stroke");
+      const onlyEl = doc.elements[selectedIds[0]!];
+      this.drawSelectionBox(ctx, selectedBounds[0]!, cam.zoom, onlyEl?.type !== "stroke");
     } else if (selectedBounds.length > 1) {
       for (const r of selectedBounds) {
         ctx.save();
@@ -312,7 +441,7 @@ export class CanvasEngine {
       if (union) this.drawSelectionBox(ctx, union, cam.zoom, false);
     }
 
-    // Brief focus highlight pulse (for Ctrl+K jump)
+    // Brief focus highlight pulse (Ctrl+K)
     if (this.highlightId) {
       const remaining = this.highlightUntil - performance.now();
       const target = doc.elements[this.highlightId];
@@ -333,7 +462,6 @@ export class CanvasEngine {
       }
     }
 
-    // Marquee selection box
     if (this.interaction.mode === "marquee") {
       const mr = normalizeRect(this.interaction.startWorld, this.interaction.currentWorld);
       ctx.save();
@@ -345,6 +473,107 @@ export class CanvasEngine {
       ctx.restore();
     }
 
+    ctx.restore();
+  }
+
+  private drawShape(ctx: CanvasRenderingContext2D, el: ShapeElement): void {
+    const w = Math.max(1, el.width);
+    const h = Math.max(1, el.height);
+    if (el.sketchy && this.roughCanvas) {
+      ctx.save();
+      ctx.translate(el.x, el.y);
+      const { drawable } = this.roughCache.getShape(el);
+      this.roughCanvas.draw(drawable);
+      ctx.restore();
+      return;
+    }
+
+    ctx.save();
+    ctx.strokeStyle = el.strokeColor;
+    ctx.lineWidth = el.strokeWidth;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    if (el.shapeKind === "ellipse") {
+      ctx.ellipse(el.x + w / 2, el.y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    } else if (el.shapeKind === "diamond") {
+      ctx.moveTo(el.x + w / 2, el.y);
+      ctx.lineTo(el.x + w, el.y + h / 2);
+      ctx.lineTo(el.x + w / 2, el.y + h);
+      ctx.lineTo(el.x, el.y + h / 2);
+      ctx.closePath();
+    } else {
+      ctx.roundRect(el.x, el.y, w, h, Math.min(8, Math.min(w, h) * 0.1));
+    }
+    if (el.fillColor !== "transparent" && el.fillColor) {
+      ctx.fillStyle = el.fillColor;
+      ctx.fill();
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawConnector(ctx: CanvasRenderingContext2D, el: ConnectorElement): void {
+    const p0 = el.points[0] ?? [0, 0];
+    const p1 = el.points[el.points.length - 1] ?? [el.width, el.height];
+
+    ctx.save();
+    ctx.translate(el.x, el.y);
+    ctx.strokeStyle = el.strokeColor;
+    ctx.lineWidth = el.strokeWidth;
+    ctx.lineCap = "round";
+
+    if (el.sketchy && this.roughCanvas) {
+      const { drawable } = this.roughCache.getConnector(el);
+      this.roughCanvas.draw(drawable);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p1[0], p1[1]);
+      ctx.stroke();
+    }
+
+    if (el.connectorKind === "arrow") {
+      drawArrowhead(ctx, { x: p0[0], y: p0[1] }, { x: p1[0], y: p1[1] }, el.strokeWidth);
+    }
+    ctx.restore();
+  }
+
+  private drawStroke(ctx: CanvasRenderingContext2D, el: StrokeElement): void {
+    if (el.points.length === 0) return;
+    const pts: Array<[number, number, number]> = el.points.map(([x, y, p]) => [x, y, p ?? 0.5]);
+    const outline = getStroke(pts, {
+      size: Math.max(2, el.strokeWidth * 2.2),
+      thinning: 0.45,
+      smoothing: 0.5,
+      streamline: 0.5,
+    });
+    ctx.save();
+    ctx.translate(el.x, el.y);
+    ctx.fillStyle = el.strokeColor;
+    traceFreehandPath(ctx, outline);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawText(ctx: CanvasRenderingContext2D, el: TextElement): void {
+    const family =
+      el.fontFamily === "hand"
+        ? '"Segoe Print", "Comic Sans MS", cursive'
+        : el.fontFamily === "mono"
+          ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+          : 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.save();
+    ctx.fillStyle = el.color;
+    ctx.font = `${el.fontSize}px ${family}`;
+    ctx.textBaseline = "top";
+    ctx.textAlign = el.align;
+    const lines = el.text.split("\n");
+    const lineHeight = el.fontSize * 1.38;
+    const anchorX =
+      el.align === "center" ? el.x + el.width / 2 : el.align === "right" ? el.x + el.width : el.x;
+    for (let i = 0; i < lines.length; i += 1) {
+      ctx.fillText(lines[i] ?? "", anchorX + 2, el.y + 2 + i * lineHeight);
+    }
     ctx.restore();
   }
 
@@ -405,7 +634,6 @@ export class CanvasEngine {
   ): void {
     const b = getElementBounds(el);
     ctx.save();
-    ctx.globalAlpha = el.opacity;
     ctx.fillStyle = theme === "dark" ? "#22252e" : "#ffffff";
     ctx.strokeStyle = theme === "dark" ? "rgba(255,255,255,0.18)" : "rgba(15,23,42,0.18)";
     ctx.lineWidth = 1.5;
@@ -416,7 +644,7 @@ export class CanvasEngine {
     ctx.restore();
   }
 
-  private localPoint(e: PointerEvent | WheelEvent): Point {
+  private localPoint(e: PointerEvent | WheelEvent | MouseEvent): Point {
     if (!this.canvas) return { x: 0, y: 0 };
     const rect = this.canvas.getBoundingClientRect();
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
@@ -445,14 +673,26 @@ export class CanvasEngine {
     return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
   }
 
+  private handleDoubleClick = (e: MouseEvent): void => {
+    const snap = this.snapshot;
+    if (!snap) return;
+    const worldPt = screenToWorld(this.localPoint(e), snap.document.camera);
+    const hit = this.topHitElement(worldPt);
+    if (hit && (hit.type === "text" || hit.type === "note")) {
+      const store = useCanvasStore.getState();
+      store.select([hit.id]);
+      store.setEditingId(hit.id);
+    }
+  };
+
   private handlePointerDown = (e: PointerEvent): void => {
     const snap = this.snapshot;
     if (!snap || !this.canvas) return;
-
     const screenPt = this.localPoint(e);
     const worldPt = screenToWorld(screenPt, snap.document.camera);
+    const store = useCanvasStore.getState();
+    const style = store.style;
 
-    // Middle-mouse, space-hold, or hand tool => pan
     if (e.button === 1 || this.spaceHeld || snap.activeTool === "hand") {
       e.preventDefault();
       this.interaction = {
@@ -465,16 +705,115 @@ export class CanvasEngine {
     }
 
     if (e.button !== 0) return;
-    if (snap.activeTool !== "select") return;
+    const tool = snap.activeTool;
 
-    // Check resize handles on single selection first
+    // Shape creation
+    if (tool === "rectangle" || tool === "ellipse" || tool === "diamond") {
+      this.interaction = {
+        mode: "draw-shape",
+        id: `shape-${crypto.randomUUID().slice(0, 8)}`,
+        kind: tool,
+        startWorld: worldPt,
+        created: false,
+      };
+      return;
+    }
+
+    // Connector creation
+    if (tool === "line" || tool === "arrow") {
+      this.interaction = {
+        mode: "draw-connector",
+        id: `conn-${crypto.randomUUID().slice(0, 8)}`,
+        kind: tool,
+        startWorld: worldPt,
+        created: false,
+      };
+      return;
+    }
+
+    // Freehand pen
+    if (tool === "pen") {
+      this.interaction = {
+        mode: "draw-stroke",
+        id: `stroke-${crypto.randomUUID().slice(0, 8)}`,
+        origin: worldPt,
+        points: [[0, 0, e.pressure || 0.5]],
+      };
+      this.scheduleRender();
+      return;
+    }
+
+    // Eraser
+    if (tool === "eraser") {
+      const pendingIds = new Set<string>();
+      const hit = this.topHitElement(worldPt);
+      if (hit) pendingIds.add(hit.id);
+      this.interaction = { mode: "erase", pendingIds, trail: [worldPt] };
+      this.scheduleRender();
+      return;
+    }
+
+    // Standalone text click-to-place
+    if (tool === "text") {
+      const now = new Date().toISOString();
+      const textEl: TextElement = {
+        id: `text-${crypto.randomUUID().slice(0, 8)}`,
+        type: "text",
+        x: worldPt.x,
+        y: worldPt.y,
+        width: 180,
+        height: 36,
+        opacity: style.opacity,
+        text: "",
+        fontSize: 18,
+        color: style.strokeColor,
+        align: "left",
+        fontFamily: style.sketchy ? "hand" : "sans",
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.applyOps({ type: "upsert", element: textEl });
+      store.select([textEl.id]);
+      store.setEditingId(textEl.id);
+      store.setTool("select");
+      return;
+    }
+
+    // Sticky note click-to-place
+    if (tool === "note") {
+      const now = new Date().toISOString();
+      const noteEl: NoteElement = {
+        id: `note-${crypto.randomUUID().slice(0, 8)}`,
+        type: "note",
+        x: worldPt.x - 110,
+        y: worldPt.y - 70,
+        width: 240,
+        height: 180,
+        opacity: 1,
+        content: "",
+        backgroundColor: style.noteColor,
+        textColor: snap.theme === "dark" ? "#f1f3f5" : "#1f2328",
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.applyOps({ type: "upsert", element: noteEl });
+      store.select([noteEl.id]);
+      store.setEditingId(noteEl.id);
+      store.setTool("select");
+      return;
+    }
+
+    // Select mode: check resize handles first
     if (snap.selectedIds.length === 1) {
       const selEl = snap.document.elements[snap.selectedIds[0]!];
       if (selEl && selEl.type !== "stroke") {
         const b = getElementBounds(selEl);
         const pad = 4 / snap.document.camera.zoom;
-        const padded = { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 };
-        const handle = hitTestHandle(worldPt, padded, snap.document.camera.zoom);
+        const handle = hitTestHandle(
+          worldPt,
+          { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 },
+          snap.document.camera.zoom
+        );
         if (handle) {
           this.interaction = {
             mode: "resize",
@@ -491,17 +830,14 @@ export class CanvasEngine {
     }
 
     const hit = this.topHitElement(worldPt);
-    const store = useCanvasStore.getState();
-
     if (hit) {
-      let nextSelected: string[];
-      if (e.shiftKey) {
-        nextSelected = snap.selectedIds.includes(hit.id)
+      const nextSelected = e.shiftKey
+        ? snap.selectedIds.includes(hit.id)
           ? snap.selectedIds.filter((id) => id !== hit.id)
-          : [...snap.selectedIds, hit.id];
-      } else {
-        nextSelected = snap.selectedIds.includes(hit.id) ? snap.selectedIds : [hit.id];
-      }
+          : [...snap.selectedIds, hit.id]
+        : snap.selectedIds.includes(hit.id)
+          ? snap.selectedIds
+          : [hit.id];
       store.select(nextSelected);
 
       const initialRects = new Map<string, { x: number; y: number }>();
@@ -544,6 +880,95 @@ export class CanvasEngine {
         y: this.interaction.startCamera.y - dy,
         zoom: this.interaction.startCamera.zoom,
       });
+      return;
+    }
+
+    if (this.interaction.mode === "draw-shape") {
+      const rect = normalizeRect(this.interaction.startWorld, worldPt);
+      if (e.shiftKey) {
+        const size = Math.max(rect.width, rect.height);
+        rect.width = size;
+        rect.height = size;
+      }
+      if (!this.interaction.created && Math.max(rect.width, rect.height) < 4) return;
+      const now = new Date().toISOString();
+      const style = store.style;
+      const shape: ShapeElement = {
+        id: this.interaction.id,
+        type: "shape",
+        shapeKind: this.interaction.kind,
+        x: rect.x,
+        y: rect.y,
+        width: Math.max(4, rect.width),
+        height: Math.max(4, rect.height),
+        opacity: style.opacity,
+        strokeColor: style.strokeColor,
+        fillColor: style.fillColor,
+        strokeWidth: style.strokeWidth,
+        sketchy: style.sketchy,
+        seed: this.interaction.created
+          ? (snap.document.elements[this.interaction.id] as ShapeElement | undefined)?.seed ?? randomSeed()
+          : randomSeed(),
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.interaction.created = true;
+      store.applyOps({ type: "upsert", element: shape }, { coalesceKey: `draw-${shape.id}` });
+      store.select([shape.id]);
+      return;
+    }
+
+    if (this.interaction.mode === "draw-connector") {
+      const dx = worldPt.x - this.interaction.startWorld.x;
+      const dy = worldPt.y - this.interaction.startWorld.y;
+      if (!this.interaction.created && Math.hypot(dx, dy) < 4) return;
+      const now = new Date().toISOString();
+      const style = store.style;
+      const conn: ConnectorElement = {
+        id: this.interaction.id,
+        type: "connector",
+        connectorKind: this.interaction.kind,
+        x: this.interaction.startWorld.x,
+        y: this.interaction.startWorld.y,
+        width: dx,
+        height: dy,
+        points: [
+          [0, 0],
+          [dx, dy],
+        ],
+        opacity: style.opacity,
+        strokeColor: style.strokeColor,
+        strokeWidth: style.strokeWidth,
+        sketchy: style.sketchy,
+        seed: this.interaction.created
+          ? (snap.document.elements[this.interaction.id] as ConnectorElement | undefined)?.seed ?? randomSeed()
+          : randomSeed(),
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.interaction.created = true;
+      store.applyOps({ type: "upsert", element: conn }, { coalesceKey: `draw-${conn.id}` });
+      store.select([conn.id]);
+      return;
+    }
+
+    if (this.interaction.mode === "draw-stroke") {
+      const dx = worldPt.x - this.interaction.origin.x;
+      const dy = worldPt.y - this.interaction.origin.y;
+      const last = this.interaction.points[this.interaction.points.length - 1];
+      if (!last || Math.hypot(dx - last[0], dy - last[1]) >= 2 / snap.document.camera.zoom) {
+        this.interaction.points.push([dx, dy, e.pressure || 0.5]);
+        this.scheduleRender();
+      }
+      return;
+    }
+
+    if (this.interaction.mode === "erase") {
+      this.interaction.trail.push(worldPt);
+      if (this.interaction.trail.length > 24) this.interaction.trail.shift();
+      const hit = this.topHitElement(worldPt);
+      if (hit) this.interaction.pendingIds.add(hit.id);
+      this.scheduleRender();
       return;
     }
 
@@ -617,13 +1042,54 @@ export class CanvasEngine {
         }
       }
       this.canvas.style.cursor = this.topHitElement(worldPt) ? "move" : "default";
+    } else if (snap.activeTool === "text") {
+      this.canvas.style.cursor = "text";
     } else {
       this.canvas.style.cursor = "crosshair";
     }
   };
 
   private handlePointerUp = (): void => {
-    if (this.interaction.mode === "idle") return;
+    const mode = this.interaction;
+    if (mode.mode === "idle") return;
+    const store = useCanvasStore.getState();
+
+    if (mode.mode === "draw-stroke" && mode.points.length > 0) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const p of mode.points) {
+        if (p[0] < minX) minX = p[0];
+        if (p[1] < minY) minY = p[1];
+        if (p[0] > maxX) maxX = p[0];
+        if (p[1] > maxY) maxY = p[1];
+      }
+      const now = new Date().toISOString();
+      const style = store.style;
+      const stroke: StrokeElement = {
+        id: mode.id,
+        type: "stroke",
+        x: mode.origin.x,
+        y: mode.origin.y,
+        width: Math.max(4, maxX - minX),
+        height: Math.max(4, maxY - minY),
+        opacity: style.opacity,
+        points: mode.points,
+        strokeColor: style.strokeColor,
+        strokeWidth: style.strokeWidth,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.applyOps({ type: "upsert", element: stroke });
+    } else if (mode.mode === "erase" && mode.pendingIds.size > 0) {
+      const ids = Array.from(mode.pendingIds);
+      for (const id of ids) this.roughCache.delete(id);
+      store.applyOps({ type: "delete", ids });
+    } else if (mode.mode === "draw-shape" || mode.mode === "draw-connector") {
+      if (mode.created) store.setTool("select");
+    }
+
     this.interaction = { mode: "idle" };
     if (this.canvas) {
       this.canvas.style.cursor = this.spaceHeld ? "grab" : "default";
@@ -691,6 +1157,7 @@ export class CanvasEngine {
     }
     if ((e.key === "Delete" || e.key === "Backspace") && snap.selectedIds.length > 0) {
       e.preventDefault();
+      for (const id of snap.selectedIds) this.roughCache.delete(id);
       store.applyOps({ type: "delete", ids: [...snap.selectedIds] });
       return;
     }
@@ -734,9 +1201,7 @@ export class CanvasEngine {
         n: "note",
       };
       const mapped = toolMap[key];
-      if (mapped) {
-        store.setTool(mapped);
-      }
+      if (mapped) store.setTool(mapped);
     }
   };
 
