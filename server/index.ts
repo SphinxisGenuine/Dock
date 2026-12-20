@@ -2,12 +2,18 @@ import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { pathToFileURL } from "node:url";
 import { AssetStore, type ThumbnailSize } from "./assets";
+import { LinkPreviewService, type LinkPreviewDeps } from "./linkPreview";
 import {
   WorkspaceError,
   WorkspaceManager,
   type WorkspaceOptions,
 } from "./workspace";
-import type { ApiErrorResponse, HealthResponse, OpenFolderRequest } from "../shared/canvas";
+import type {
+  ApiErrorResponse,
+  HealthResponse,
+  LinkPreviewRequest,
+  OpenFolderRequest,
+} from "../shared/canvas";
 
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_PORT = 4310;
@@ -15,12 +21,14 @@ export const DEFAULT_PORT = 4310;
 export interface CreateAppOptions extends WorkspaceOptions {
   workspace?: WorkspaceManager;
   assets?: AssetStore;
+  linkPreviewDeps?: LinkPreviewDeps;
 }
 
 export function createApp(options: CreateAppOptions = {}): {
   app: Hono;
   workspace: WorkspaceManager;
   assets: AssetStore;
+  linkPreview: LinkPreviewService;
 } {
   const workspace =
     options.workspace ??
@@ -29,6 +37,7 @@ export function createApp(options: CreateAppOptions = {}): {
       defaultDir: options.defaultDir,
     });
   const assets = options.assets ?? new AssetStore(workspace);
+  const linkPreview = new LinkPreviewService(assets, options.linkPreviewDeps);
 
   const app = new Hono();
 
@@ -160,7 +169,23 @@ export function createApp(options: CreateAppOptions = {}): {
     return c.json(result);
   });
 
-  return { app, workspace, assets };
+  app.post("/api/links/preview", async (c) => {
+    let body: Partial<LinkPreviewRequest>;
+    try {
+      body = (await c.req.json()) as Partial<LinkPreviewRequest>;
+    } catch {
+      const err: ApiErrorResponse = { error: "Invalid JSON body", code: "INVALID_JSON" };
+      return c.json(err, 400);
+    }
+    if (typeof body.url !== "string") {
+      const err: ApiErrorResponse = { error: "Missing URL", code: "INVALID_URL" };
+      return c.json(err, 400);
+    }
+    const preview = await linkPreview.previewLink(body.url);
+    return c.json(preview);
+  });
+
+  return { app, workspace, assets, linkPreview };
 }
 
 function parseCliArgs(argv: string[]): { dir?: string; port: number } {

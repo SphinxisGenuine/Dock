@@ -24,10 +24,10 @@
 ## 2. Current Snapshot
 
 - **Project phase:** Active implementation.
-- **Completed tickets:** `3 / 11`
-- **In progress:** `T-03` (`[BACKEND]`) — Agent Session 1
+- **Completed tickets:** `4 / 11`
+- **In progress:** `T-04` (`[FRONTEND]`) — Agent Session 1
 - **Next ready ticket(s):**
-  - `T-04` `[FRONTEND]` — App shell, store, auto-save, theme & folder dialog (unblocked by `T-01`)
+  - `T-05` `[FRONTEND]` (blocked on `T-04`)
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -44,8 +44,8 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-00` | `[SCAFFOLD]` | Project scaffolding, structure, `shared/canvas.ts`, harness | None | `DONE` | Agent Session 1 | `typecheck`, `test` (1/1), `build`, `/api/health` | `SPEC.md` §§ 2, 3, 4, 7, 8 |
 | `T-01` | `[BACKEND]` | Workspace manager, recent folders & atomic `canvas.json` | `T-00` | `DONE` | Agent Session 1 | `typecheck`, `test` (6/6), `build` | `SPEC.md` §§ 3, 4, 7 |
 | `T-02` | `[BACKEND]` | Asset storage, HTTP Range streaming, WebP thumbs & PDF covers | `T-01` | `DONE` | Agent Session 1 | `typecheck`, `test` (10/10), `build` | `SPEC.md` §§ 3, 6, 7 |
-| `T-03` | `[BACKEND]` | SSRF-safe link preview & local thumbnail caching | `T-02` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 5.2, 7 |
-| `T-04` | `[FRONTEND]` | App shell, API client, store, auto-save, theme & folder dialog | `T-01` | `TODO` | — | — | `SPEC.md` §§ 2, 3, 4, 5.5, 7 |
+| `T-03` | `[BACKEND]` | SSRF-safe link preview & local thumbnail caching | `T-02` | `DONE` | Agent Session 1 | `typecheck`, `test` (15/15), `build` | `SPEC.md` §§ 5.2, 7 |
+| `T-04` | `[FRONTEND]` | App shell, API client, store, auto-save, theme & folder dialog | `T-01` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 2, 3, 4, 5.5, 7 |
 | `T-05` | `[FRONTEND]` | Hybrid Canvas engine, pan/zoom, spatial index & Undo/Redo | `T-04` | `TODO` | — | — | `SPEC.md` §§ 2, 4, 5.3, 5.5, 6 |
 | `T-06` | `[FRONTEND]` | Drawing & writing: shapes, sketchy cache, pen, eraser, text, notes | `T-05` | `TODO` | — | — | `SPEC.md` §§ 4, 5.3, 6 |
 | `T-07` | `[FRONTEND]` | Universal paste/drop (images, files, text) & cached mip rendering | `T-02`, `T-05` | `TODO` | — | — | `SPEC.md` §§ 5.1, 6, 7 |
@@ -110,3 +110,8 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 - **Changes:** Added deep `server/assets.ts` (`AssetStore` with strict asset ID validation, path containment, atomic writes, `sharp` WebP thumbnail generation `sm`/`md` with lazy regen after cache wipe, HTTP Range `206` streaming, `saveCover`, `deleteAsset`). Wired `/api/assets*` routes in `server/index.ts`. Added `tests/assets.test.ts`.
 - **Verification:** `npm run typecheck` (passed), `npm test` (10/10 passed), `npm run build` (`dist/` 568ms + `dist-server/index.js` 17ms).
 - **Next ready tickets:** `T-03` `[BACKEND]` and `T-04` `[FRONTEND]`.
+
+### 2026-12-20 — `T-03` `[BACKEND]` Completed
+- **Changes:** Added deep `server/linkPreview.ts` (`LinkPreviewService` + `parseLinkUrl` + `isPrivateOrReservedIp` with strict SSRF protection, scheme/DNS/redirect/size/timeout guards, YouTube oEmbed + cached thumbnail, X oEmbed, generic OG/favicon extraction + caching, graceful `metaStatus: "fallback"` offline handling). Wired `POST /api/links/preview` in `server/index.ts`. Added `tests/linkPreview.test.ts`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (15/15 passed), `npm run build` (`dist/` 689ms + `dist-server/index.js` 41ms).
+- **Next ready ticket:** `T-04` `[FRONTEND]` (all backend tickets complete).
