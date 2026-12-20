@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Download, File } from "lucide-react";
 import type { FileElement } from "../../shared/canvas";
 import { formatBytes } from "../canvas/ingestion";
@@ -8,7 +9,7 @@ interface FileCardOverlayProps {
   isSelected: boolean;
 }
 
-export function FileCardOverlay({ element, isSelected }: FileCardOverlayProps) {
+export const FileCardOverlay = memo(function FileCardOverlay({ element, isSelected }: FileCardOverlayProps) {
   return (
     <div
       style={{
@@ -87,4 +88,4 @@ export function FileCardOverlay({ element, isSelected }: FileCardOverlayProps) {
       </a>
     </div>
   );
-}
+});

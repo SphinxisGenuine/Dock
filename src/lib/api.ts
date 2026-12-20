@@ -5,6 +5,7 @@ import type {
   CanvasResponse,
   LinkPreviewResponse,
   RecentFoldersResponse,
+  SaveCanvasResponse,
 } from "../../shared/canvas";
 
 export class ApiError extends Error {
@@ -59,8 +60,8 @@ export const api = {
     return requestJson<CanvasResponse>("/api/canvas");
   },
 
-  saveCanvas(doc: CanvasDocument): Promise<CanvasResponse> {
-    return requestJson<CanvasResponse>("/api/canvas", {
+  saveCanvas(doc: CanvasDocument): Promise<SaveCanvasResponse> {
+    return requestJson<SaveCanvasResponse>("/api/canvas", {
       method: "PUT",
       body: JSON.stringify(doc),
     });

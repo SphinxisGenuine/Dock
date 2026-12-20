@@ -1,18 +1,24 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Copy, ExternalLink, Globe, Play, RefreshCw } from "lucide-react";
 import type { LinkElement } from "../../shared/canvas";
 import { retryLinkPreview } from "../canvas/ingestion";
 import { thumbUrl } from "../lib/api";
+import { isSafeExternalUrl } from "../lib/urlParser";
 import { RedditIcon, XIcon, YouTubeIcon } from "./PlatformIcons";
 
 interface LinkCardOverlayProps {
   element: LinkElement;
   isSelected: boolean;
+  isHovered?: boolean;
 }
 
-export function LinkCardOverlay({ element, isSelected }: LinkCardOverlayProps) {
-  const [hovered, setHovered] = useState(false);
+export const LinkCardOverlay = memo(function LinkCardOverlay({
+  element,
+  isSelected,
+  isHovered = false,
+}: LinkCardOverlayProps) {
   const [copied, setCopied] = useState(false);
+  const safeUrl = isSafeExternalUrl(element.url) ? element.url : undefined;
 
   const hasThumb = Boolean(element.thumbnailAssetId);
   const isYouTube = element.platform === "youtube";
@@ -58,8 +64,6 @@ export function LinkCardOverlay({ element, isSelected }: LinkCardOverlayProps) {
 
   return (
     <div
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
       style={{
         position: "absolute",
         left: element.x,
@@ -221,21 +225,23 @@ export function LinkCardOverlay({ element, isSelected }: LinkCardOverlayProps) {
           right: 8,
           display: "flex",
           gap: 4,
-          opacity: hovered || isSelected ? 1 : 0,
+          opacity: isHovered || isSelected ? 1 : 0,
           transition: "opacity 120ms ease",
-          pointerEvents: hovered || isSelected ? "auto" : "none",
+          pointerEvents: isHovered || isSelected ? "auto" : "none",
         }}
         onPointerDown={(e) => e.stopPropagation()}
       >
-        <a
-          href={element.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Open link"
-          style={actionBtnStyle}
-        >
-          <ExternalLink size={12} />
-        </a>
+        {safeUrl && (
+          <a
+            href={safeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open link"
+            style={actionBtnStyle}
+          >
+            <ExternalLink size={12} />
+          </a>
+        )}
         <button onClick={copyUrl} title={copied ? "Copied!" : "Copy URL"} style={actionBtnStyle}>
           <Copy size={12} />
         </button>
@@ -251,7 +257,7 @@ export function LinkCardOverlay({ element, isSelected }: LinkCardOverlayProps) {
       </div>
     </div>
   );
-}
+});
 
 const actionBtnStyle: React.CSSProperties = {
   width: 26,

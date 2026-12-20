@@ -139,11 +139,14 @@ export class CanvasEngine {
   private readonly spatialIndex = new SpatialIndex();
   private readonly roughCache = new RoughDrawableCache();
   private readonly strokePathCache = new Map<string, { key: string; path: Path2D }>();
+  private zOrderRef: string[] | null = null;
+  private readonly zIndexMap = new Map<string, number>();
   private gridPatternCache: { key: string; pattern: CanvasPattern | null } | null = null;
   readonly imageCache = new ImageCache();
+  private hoveredId: string | null = null;
+  private onHoverChange: ((id: string | null) => void) | null = null;
   private snapshot: CanvasSnapshot | null = null;
   private visibleIds: string[] = [];
-  private visibleKey = "";
   private interaction: InteractionState = { mode: "idle" };
   private spaceHeld = false;
   private highlightId: string | null = null;
@@ -203,11 +206,34 @@ export class CanvasEngine {
     this.roughCanvas = null;
   }
 
+  setHoverListener(cb: ((id: string | null) => void) | null): void {
+    this.onHoverChange = cb;
+  }
+
+  clearCaches(): void {
+    this.roughCache.clear();
+    this.strokePathCache.clear();
+    this.imageCache.clear();
+    this.gridPatternCache = null;
+    this.zOrderRef = null;
+    this.zIndexMap.clear();
+    this.hoveredId = null;
+    this.onHoverChange?.(null);
+  }
+
   sync(snapshot: CanvasSnapshot): void {
     const prevElements = this.snapshot?.document.elements;
+    const prevZ = this.snapshot?.document.zOrder;
     this.snapshot = snapshot;
     if (prevElements !== snapshot.document.elements) {
       this.spatialIndex.sync(snapshot.document.elements);
+    }
+    if (prevZ !== snapshot.document.zOrder || this.zOrderRef !== snapshot.document.zOrder) {
+      this.zOrderRef = snapshot.document.zOrder;
+      this.zIndexMap.clear();
+      for (let i = 0; i < snapshot.document.zOrder.length; i += 1) {
+        this.zIndexMap.set(snapshot.document.zOrder[i]!, i);
+      }
     }
     this.updateVisibleIds();
     this.scheduleRender();
@@ -320,13 +346,15 @@ export class CanvasEngine {
   private updateVisibleIds(): void {
     if (!this.snapshot) return;
     const vp = this.getViewportWorldRect();
-    const queried = new Set(this.spatialIndex.queryRect(vp));
-    const ordered = this.snapshot.document.zOrder.filter((id) => queried.has(id));
-    const key = ordered.join(",");
-    if (key !== this.visibleKey) {
-      this.visibleKey = key;
-      this.visibleIds = ordered;
-      this.onVisibleChange?.(ordered);
+    // O(log n + k) query + O(k log k) sort over visible hits only (never scans full zOrder)
+    const hits = this.spatialIndex.queryRect(vp);
+    hits.sort((a, b) => (this.zIndexMap.get(a) ?? 0) - (this.zIndexMap.get(b) ?? 0));
+    if (
+      hits.length !== this.visibleIds.length ||
+      hits.some((id, idx) => id !== this.visibleIds[idx])
+    ) {
+      this.visibleIds = hits;
+      this.onVisibleChange?.(hits);
     }
   }
 
@@ -1114,7 +1142,13 @@ export class CanvasEngine {
           }
         }
       }
-      this.canvas.style.cursor = this.topHitElement(worldPt) ? "move" : "default";
+      const hovered = this.topHitElement(worldPt);
+      const nextHoveredId = hovered?.type === "link" ? hovered.id : null;
+      if (nextHoveredId !== this.hoveredId) {
+        this.hoveredId = nextHoveredId;
+        this.onHoverChange?.(nextHoveredId);
+      }
+      this.canvas.style.cursor = hovered ? "move" : "default";
     } else if (snap.activeTool === "text") {
       this.canvas.style.cursor = "text";
     } else {

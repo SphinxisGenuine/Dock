@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { Type } from "lucide-react";
 import type { NoteElement, TextElement } from "../../shared/canvas";
 import { renderSafeMarkdown } from "../lib/markdown";
@@ -10,7 +10,11 @@ interface NoteCardOverlayProps {
   isSelected: boolean;
 }
 
-export function NoteCardOverlay({ element, isEditing, isSelected }: NoteCardOverlayProps) {
+export const NoteCardOverlay = memo(function NoteCardOverlay({
+  element,
+  isEditing,
+  isSelected,
+}: NoteCardOverlayProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const applyOps = useCanvasStore((s) => s.applyOps);
   const setEditingId = useCanvasStore((s) => s.setEditingId);
@@ -24,6 +28,11 @@ export function NoteCardOverlay({ element, isEditing, isSelected }: NoteCardOver
       textareaRef.current.setSelectionRange(len, len);
     }
   }, [isEditing]);
+
+  const renderedMarkdown = useMemo(
+    () => (element.content.trim() ? renderSafeMarkdown(element.content) : null),
+    [element.content]
+  );
 
   const convertToText = () => {
     const now = new Date().toISOString();
@@ -149,13 +158,11 @@ export function NoteCardOverlay({ element, isEditing, isSelected }: NoteCardOver
             flex: 1,
           }}
         >
-          {element.content.trim() ? (
-            renderSafeMarkdown(element.content)
-          ) : (
+          {renderedMarkdown ?? (
             <span style={{ opacity: 0.45 }}>Double-click to write…</span>
           )}
         </div>
       )}
     </div>
   );
-}
+});

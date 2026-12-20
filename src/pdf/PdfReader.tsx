@@ -109,23 +109,29 @@ export function PdfReader({
   const [zoom, setZoom] = useState<number | "fit-width" | "fit-page">(initialState.zoom);
   const [sidebarOpen, setSidebarOpen] = useState(initialState.sidebarOpen);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 800, height: 600 });
 
   const palette = THEME_STYLES[theme];
 
-  // Observe stage size for fit-page / fit-width scaling
+  // Observe stage size (debounced so dragging floating panel resize handle doesn't thrash renders)
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
-      if (rect && rect.width > 0 && rect.height > 0) {
-        setStageSize({ width: rect.width, height: rect.height });
-      }
+      if (!rect || rect.width <= 0 || rect.height <= 0) return;
+      const next = { width: Math.round(rect.width), height: Math.round(rect.height) };
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setStageSize(next), 120);
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (timer) clearTimeout(timer);
+      ro.disconnect();
+    };
   }, []);
 
   // Load PDF document via local HTTP Range streaming
@@ -157,28 +163,29 @@ export function PdfReader({
         try {
           const rawOutline = await doc.getOutline();
           if (rawOutline && !cancelled) {
-            const resolveItems = async (items: typeof rawOutline): Promise<OutlineItem[]> => {
-              const out: OutlineItem[] = [];
-              for (const item of items) {
-                let pageNumber: number | null = null;
-                try {
-                  let dest = item.dest;
-                  if (typeof dest === "string") {
-                    dest = await doc.getDestination(dest);
+            const resolveItems = async (items: typeof rawOutline): Promise<OutlineItem[]> =>
+              Promise.all(
+                items.map(async (item): Promise<OutlineItem> => {
+                  let pageNumber: number | null = null;
+                  try {
+                    let dest = item.dest;
+                    if (typeof dest === "string") {
+                      dest = await doc.getDestination(dest);
+                    }
+                    if (Array.isArray(dest) && dest[0]) {
+                      const idx = await doc.getPageIndex(
+                        dest[0] as Parameters<PDFDocumentProxy["getPageIndex"]>[0]
+                      );
+                      pageNumber = idx + 1;
+                    }
+                  } catch {
+                    pageNumber = null;
                   }
-                  if (Array.isArray(dest) && dest[0]) {
-                    const idx = await doc.getPageIndex(dest[0] as Parameters<PDFDocumentProxy["getPageIndex"]>[0]);
-                    pageNumber = idx + 1;
-                  }
-                } catch {
-                  pageNumber = null;
-                }
-                const children =
-                  item.items && item.items.length > 0 ? await resolveItems(item.items) : [];
-                out.push({ title: item.title, pageNumber, children });
-              }
-              return out;
-            };
+                  const children =
+                    item.items && item.items.length > 0 ? await resolveItems(item.items) : [];
+                  return { title: item.title, pageNumber, children };
+                })
+              );
             const resolved = await resolveItems(rawOutline);
             if (!cancelled) setOutline(resolved);
           }
@@ -237,11 +244,19 @@ export function PdfReader({
     [zoom, onStateChange]
   );
 
-  // Keyboard navigation
+  // Keyboard navigation (scoped to panel focus in floating mode so Canvas Space-pan/Esc don't clash)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const t = e.target;
       if (t instanceof HTMLElement && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+
+      if (mode === "floating") {
+        const root = rootRef.current;
+        const active = document.activeElement;
+        if (!root || (!root.contains(active) && !root.matches(":hover"))) {
+          return;
+        }
+      }
 
       if (e.key === "ArrowRight" || e.key === "PageDown") {
         e.preventDefault();
@@ -274,12 +289,14 @@ export function PdfReader({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [nextStep, prevStep, goToPage, pageCount, adjustZoom, onClose, onStateChange]);
+  }, [mode, nextStep, prevStep, goToPage, pageCount, adjustZoom, onClose, onStateChange]);
 
   const progressPct = pageCount > 1 ? Math.round((currentPage / pageCount) * 100) : 100;
 
   return (
     <div
+      ref={rootRef}
+      tabIndex={-1}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -288,6 +305,7 @@ export function PdfReader({
         background: palette.bg,
         color: palette.text,
         overflow: "hidden",
+        outline: "none",
       }}
     >
       {/* Clean book header */}
@@ -655,12 +673,17 @@ function PdfPageCanvas({
   useEffect(() => {
     let cancelled = false;
     let renderTask: RenderTask | null = null;
+    let loadedPage: Awaited<ReturnType<PDFDocumentProxy["getPage"]>> | null = null;
     const pdfjs = getPdfJs();
 
     pdf
       .getPage(pageNumber)
       .then(async (page) => {
-        if (cancelled) return;
+        if (cancelled) {
+          page.cleanup();
+          return;
+        }
+        loadedPage = page;
         const base = page.getViewport({ scale: 1 });
         const availW = Math.max(120, stageWidth / pagesInSpread - 4);
         const availH = Math.max(120, stageHeight);
@@ -722,6 +745,7 @@ function PdfPageCanvas({
     return () => {
       cancelled = true;
       renderTask?.cancel();
+      loadedPage?.cleanup();
     };
   }, [pdf, pageNumber, zoom, stageWidth, stageHeight, pagesInSpread]);
 

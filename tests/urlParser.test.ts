@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractUrlsBatch, parseUrl } from "../src/lib/urlParser";
+import { extractUrlsBatch, isSafeExternalUrl, parseUrl } from "../src/lib/urlParser";
 
 describe("urlParser", () => {
   it("detects YouTube URL variants and extracts videoId", () => {
@@ -41,5 +41,10 @@ describe("urlParser", () => {
 
     // Mixed text + URL should NOT be treated as pure URL batch
     expect(extractUrlsBatch("Check this out\nhttps://example.com")).toEqual([]);
+
+    expect(isSafeExternalUrl("https://example.com")).toBe(true);
+    expect(isSafeExternalUrl("http://example.com/a")).toBe(true);
+    expect(isSafeExternalUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeExternalUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
   });
 });

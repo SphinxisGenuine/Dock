@@ -23,10 +23,10 @@
 
 ## 2. Current Snapshot
 
-- **Project phase:** Hardening medium+low issues (`T-13` BE done, `T-14` FE in progress).
-- **Completed tickets:** `14 / 15`
-- **In progress:** `T-14` (`[FRONTEND]`) — Agent Session 1
-- **Next ready ticket(s):** None (final hardening ticket in progress)
+- **Project phase:** All v1 + security/perf hardening complete (`T-00` through `T-14` done & committed).
+- **Completed tickets:** `15 / 15`
+- **In progress:** None
+- **Next ready ticket(s):** None — ready for real-browser QA or v2 features.
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -54,7 +54,7 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-11` | `[BACKEND]` | High-priority security hardening (CSRF/Host/Origin + pinned-IP SSRF + IPv6 + body timeout + SVG block) | `T-03` | `DONE` | Agent Session 1 | `typecheck`, `test` (32/32), `build:server` | `SPEC.md` § 7 |
 | `T-12` | `[FRONTEND]` | High-priority perf fixes (diff undo/redo, decoupled camera, minimap offscreen cache, dot-grid pattern, stroke `Path2D` cache) | `T-10` | `DONE` | Agent Session 1 | `typecheck`, `test` (34/34), `build` | `SPEC.md` § 6 |
 | `T-13` | `[BACKEND]` | Med+low fixes (SVG sandbox CSP, attachment disposition, `realpath` checks, `assetFileCache`, body limits, `fsync`, 40MP cap, slim save response, `dist/` relative path + immutable cache, URL validation, safe entities) | `T-11` | `DONE` | Agent Session 1 | `tsc:server`, BE tests (16/16), `build:server` | `SPEC.md` §§ 6, 7 |
-| `T-14` | `[FRONTEND]` | Med+low fixes ($O(k\log k)$ z-order culling, `Map` LRU `ImageCache`, memoized overlays + Markdown, `LinkCardOverlay` hover fix, `PdfReader` resize debounce + `page.cleanup` + parallel TOC + floating key scoping, safe URL guards, sequential PDF drop, cache reset on folder switch) | `T-12`, `T-13` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 5.2, 5.4, 6 |
+| `T-14` | `[FRONTEND]` | Med+low fixes ($O(k\log k)$ z-order culling, `Map` LRU `ImageCache`, memoized overlays + Markdown, `LinkCardOverlay` hover fix, `PdfReader` resize debounce + `page.cleanup` + parallel TOC + floating key scoping, safe URL guards, sequential PDF drop, cache reset on folder switch) | `T-12`, `T-13` | `DONE` | Agent Session 1 | `typecheck`, `test` (35/35), `build` | `SPEC.md` §§ 5.2, 5.4, 6 |
 
 > **Parallelism note:** Once `T-01` is `DONE`, `T-02` (`[BACKEND]`) and `T-04` (`[FRONTEND]`) can run in parallel. Once `T-02` & `T-05` are `DONE`, `T-03`, `T-06`, and `T-07` can run in parallel. Once `T-03` & `T-07` are `DONE`, `T-08` and `T-09` can run in parallel.
 
@@ -165,3 +165,7 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 - **Changes:** Added `SaveCanvasResponse` (`{ ok, label, updatedAt }`) in `shared/canvas.ts` & `server/workspace.ts`, plus per-element & `link.url` `http:`/`https:` validation and `zOrder` deduping. Hardened `server/assets.ts` with `Content-Security-Policy: sandbox`, `Content-Disposition: attachment` for non-inline assets (incl. `.svg`), `fs.realpath` containment checks, `fsync` in `atomicWriteBinary`, `sharp` `limitInputPixels: 40_000_000`, and in-memory `fileIndex` eliminating repeated `readdir()` scans. Updated `server/index.ts` with `413` body limits (25MB canvas, 250MB asset, 5MB cover), module-relative `distDir`, `realpath` static check, and `immutable` cache headers for `/assets/*`. Clamped HTML numeric entity decoding in `server/linkPreview.ts`. Added SVG sandbox, slim PUT, and `javascript:` URL rejection tests.
 - **Verification:** `tsc -p tsconfig.server.json --noEmit` (passed), BE tests (3/3 files, 16/16 passed), `npm run build:server` (`dist-server/index.js` 53.7kb).
 - **Next ticket:** `T-14` `[FRONTEND]`.
+
+### 2026-12-20 — `T-14` `[FRONTEND]` Completed (Medium + Low Perf, Security & UX Fixes)
+- **Changes:** Updated `src/lib/api.ts` for slim `SaveCanvasResponse`. Added `isSafeExternalUrl` in `src/lib/urlParser.ts` and guarded `LinkCardOverlay` + `App.tsx` `window.open`. Upgraded `src/canvas/imageCache.ts` to $O(1)$ `Map`-order LRU clearing `img.src` on eviction. Updated `src/canvas/CanvasEngine.ts` with `zIndexMap` ($O(k\log k)$ visible sort), `clearCaches()` on folder switch, and canvas-driven `hoveredId` so `LinkCardOverlay` hover actions trigger reliably. Wrapped all 4 card overlays in `React.memo` and memoized Markdown in `NoteCardOverlay`. Updated `src/pdf/PdfReader.tsx` with `120ms` debounced `ResizeObserver`, `page.cleanup()`, parallel TOC resolution, and focus/hover-scoped floating keyboard shortcuts. Sequenced PDF upload before cover extraction in `src/canvas/ingestion.ts`. Updated tests (`tests/urlParser.test.ts`, `tests/canvasStore.test.ts`).
+- **Verification:** `npm run typecheck` (passed), `npm test` (10/10 files, 35/35 passed), `npm run build` (`dist/` 11.09s + `dist-server/index.js` 53.7kb).

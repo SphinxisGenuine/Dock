@@ -14,6 +14,7 @@ import { Toolbar } from "./components/Toolbar";
 import { TopBar } from "./components/TopBar";
 import { FloatingPdfPanel } from "./pdf/FloatingPdfPanel";
 import { PdfReader } from "./pdf/PdfReader";
+import { isSafeExternalUrl } from "./lib/urlParser";
 import { useCanvasStore } from "./store/canvasStore";
 import { useTabsStore } from "./store/tabsStore";
 
@@ -46,9 +47,15 @@ export function App() {
 
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [hoveredLinkId, setHoveredLinkId] = useState<string | null>(null);
   const [vpSize, setVpSize] = useState({ width: 1280, height: 720 });
   const mainRef = useRef<HTMLElement | null>(null);
   const engine = useMemo(() => new CanvasEngine(), []);
+
+  useEffect(() => {
+    engine.setHoverListener(setHoveredLinkId);
+    return () => engine.setHoverListener(null);
+  }, [engine]);
 
   useEffect(() => {
     void load();
@@ -86,7 +93,7 @@ export function App() {
     engine.onActivateElement = (el) => {
       if (el.type === "pdf") {
         openPdf(el.assetId, el.title || el.fileName.replace(/\.pdf$/i, ""));
-      } else if (el.type === "link") {
+      } else if (el.type === "link" && isSafeExternalUrl(el.url)) {
         window.open(el.url, "_blank", "noopener,noreferrer");
       }
     };
@@ -110,6 +117,7 @@ export function App() {
 
   const handleSwitchFolder = async (nextPath: string) => {
     await switchFolder(nextPath);
+    engine.clearCaches();
     resetTabs();
   };
 
@@ -194,6 +202,7 @@ export function App() {
                           key={el.id}
                           element={el}
                           isSelected={selectedSet.has(el.id)}
+                          isHovered={hoveredLinkId === el.id}
                         />
                       );
                     }

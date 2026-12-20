@@ -104,6 +104,15 @@ export function parseUrl(raw: string): ClientParsedUrl | null {
   };
 }
 
+export function isSafeExternalUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function extractUrlsBatch(text: string): ClientParsedUrl[] {
   const lines = text
     .split(/\r?\n/)

@@ -71,11 +71,11 @@ describe("canvasStore", () => {
   });
 
   it("debounces auto-save and flushes before folder switch", async () => {
-    const saveSpy = vi.spyOn(api, "saveCanvas").mockImplementation(async (doc) => ({
-      folderPath: "/board-a",
+    const saveSpy = vi.spyOn(api, "saveCanvas").mockResolvedValue({
+      ok: true,
       label: "board-a",
-      document: doc,
-    }));
+      updatedAt: new Date().toISOString(),
+    });
     const openSpy = vi.spyOn(api, "openFolder").mockResolvedValue({
       folderPath: "/board-b",
       label: "board-b",
@@ -99,11 +99,10 @@ describe("canvasStore", () => {
   });
 
   it("keeps camera updates decoupled from document reference and merges on save", async () => {
-    const saveSpy = vi.spyOn(api, "saveCanvas").mockImplementation(async (doc) => ({
-      folderPath: "/board-a",
-      label: "board-a",
-      document: doc,
-    }));
+    const saveSpy = vi.spyOn(api, "saveCanvas").mockImplementation(async (doc) => {
+      expect(doc.camera).toEqual({ x: 320, y: -140, zoom: 1.75 });
+      return { ok: true, label: "board-a", updatedAt: new Date().toISOString() };
+    });
 
     const beforeDoc = useCanvasStore.getState().document;
     useCanvasStore.getState().setCamera({ x: 320, y: -140, zoom: 1.75 });
@@ -115,7 +114,6 @@ describe("canvasStore", () => {
 
     await useCanvasStore.getState().flushSave();
     expect(saveSpy).toHaveBeenCalledTimes(1);
-    expect(saveSpy.mock.calls[0]![0].camera).toEqual({ x: 320, y: -140, zoom: 1.75 });
   });
 
   it("stores only touched element diffs in undo history", () => {
@@ -133,11 +131,11 @@ describe("canvasStore", () => {
   it("marks saveStatus error on failed save and recovers on retry", async () => {
     vi.spyOn(api, "saveCanvas")
       .mockRejectedValueOnce(new Error("Disk full"))
-      .mockImplementationOnce(async (doc) => ({
-        folderPath: "/board-a",
+      .mockResolvedValueOnce({
+        ok: true,
         label: "board-a",
-        document: doc,
-      }));
+        updatedAt: new Date().toISOString(),
+      });
 
     useCanvasStore.getState().applyOps({ type: "upsert", element: makeRect("r1", 0, 0) });
     await vi.advanceTimersByTimeAsync(450);

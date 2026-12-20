@@ -344,10 +344,9 @@ export async function ingestPdfs(files: File[], worldPoint: Point): Promise<void
       const pos = positions[idx] ?? worldPoint;
       const now = new Date().toISOString();
       try {
-        const [meta, info] = await Promise.all([
-          api.uploadAsset(file, file.name || "document.pdf"),
-          extractPdfCover(file),
-        ]);
+        // Upload first, then extract cover sequentially to avoid doubling peak RAM on large PDFs
+        const meta = await api.uploadAsset(file, file.name || "document.pdf");
+        const info = await extractPdfCover(file);
 
         const enrichedMeta = { ...meta, pageCount: info.pageCount };
         store.applyOps({ type: "addAsset", asset: enrichedMeta }, { recordHistory: false });

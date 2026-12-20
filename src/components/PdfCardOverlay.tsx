@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { BookOpen } from "lucide-react";
 import type { PdfElement, PdfReadingState } from "../../shared/canvas";
 import { thumbUrl } from "../lib/api";
@@ -10,7 +10,7 @@ interface PdfCardOverlayProps {
   onOpen: (assetId: string, title: string) => void;
 }
 
-export function PdfCardOverlay({
+export const PdfCardOverlay = memo(function PdfCardOverlay({
   element,
   readingState,
   isSelected,
@@ -167,4 +167,4 @@ export function PdfCardOverlay({
       </div>
     </div>
   );
-}
+});

@@ -5,9 +5,11 @@ export type ImageTier = "sm" | "md" | "cover" | "orig";
 interface CacheEntry {
   img: HTMLImageElement;
   status: "loading" | "ready" | "error";
-  lastUsed: number;
 }
 
+/**
+ * O(1) LRU image mip cache using JS Map insertion order.
+ */
 export class ImageCache {
   private readonly entries = new Map<string, CacheEntry>();
   private readonly maxEntries: number;
@@ -27,26 +29,28 @@ export class ImageCache {
     return "orig";
   }
 
+  private touch(key: string, entry: CacheEntry): void {
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+  }
+
   getBestImage(assetId: string, desiredTier: ImageTier): HTMLImageElement | null {
-    // Request desired tier (no-op if already tracked)
     this.request(assetId, desiredTier);
 
-    // Return exact match if ready
-    const exact = this.entries.get(`${assetId}:${desiredTier}`);
+    const exactKey = `${assetId}:${desiredTier}`;
+    const exact = this.entries.get(exactKey);
     if (exact?.status === "ready") {
-      exact.lastUsed = Date.now();
+      this.touch(exactKey, exact);
       return exact.img;
     }
 
-    // Fallback to any already-ready tier so zoom never flashes blank
     const fallbackOrder: ImageTier[] =
-      desiredTier === "cover"
-        ? ["cover", "md", "sm"]
-        : ["md", "orig", "sm"];
+      desiredTier === "cover" ? ["cover", "md", "sm"] : ["md", "orig", "sm"];
     for (const tier of fallbackOrder) {
-      const entry = this.entries.get(`${assetId}:${tier}`);
+      const key = `${assetId}:${tier}`;
+      const entry = this.entries.get(key);
       if (entry?.status === "ready") {
-        entry.lastUsed = Date.now();
+        this.touch(key, entry);
         return entry.img;
       }
     }
@@ -58,16 +62,26 @@ export class ImageCache {
     const key = `${assetId}:${tier}`;
     if (this.entries.has(key)) return;
 
-    this.evictIfNeeded();
+    while (this.entries.size >= this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.entries.get(oldestKey);
+      this.entries.delete(oldestKey);
+      if (oldest) {
+        oldest.img.onload = null;
+        oldest.img.onerror = null;
+        oldest.img.src = "";
+      }
+    }
 
     const img = new Image();
     img.decoding = "async";
-    const entry: CacheEntry = { img, status: "loading", lastUsed: Date.now() };
+    const entry: CacheEntry = { img, status: "loading" };
     this.entries.set(key, entry);
 
     img.onload = () => {
       entry.status = "ready";
-      entry.lastUsed = Date.now();
+      if (this.entries.has(key)) this.touch(key, entry);
       this.onLoadCallback?.();
     };
     img.onerror = () => {
@@ -77,20 +91,12 @@ export class ImageCache {
     img.src = tier === "orig" ? assetUrl(assetId) : thumbUrl(assetId, tier);
   }
 
-  private evictIfNeeded(): void {
-    if (this.entries.size < this.maxEntries) return;
-    let oldestKey: string | null = null;
-    let oldestTime = Infinity;
-    for (const [k, v] of this.entries) {
-      if (v.lastUsed < oldestTime) {
-        oldestTime = v.lastUsed;
-        oldestKey = k;
-      }
-    }
-    if (oldestKey) this.entries.delete(oldestKey);
-  }
-
   clear(): void {
+    for (const entry of this.entries.values()) {
+      entry.img.onload = null;
+      entry.img.onerror = null;
+      entry.img.src = "";
+    }
     this.entries.clear();
   }
 }
