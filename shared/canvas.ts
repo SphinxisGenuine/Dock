@@ -98,7 +98,10 @@ export interface TextElement extends BaseElement {
   fontSize: number;
   color: string;
   align: "left" | "center" | "right";
-  fontFamily: "sans" | "hand" | "mono";
+  fontFamily: "sans" | "serif" | "hand" | "mono";
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
 }
 
 export interface NoteElement extends BaseElement {

@@ -4,20 +4,26 @@ import {
   ArrowUp,
   ArrowUpRight,
   ArrowUpToLine,
+  Bold,
   Circle,
   Diamond,
   Eraser,
   Hand,
+  Italic,
   Minus,
   MousePointer2,
   PenTool,
+  Plus,
   Redo2,
   Square,
   StickyNote,
   Type,
+  Underline,
   Undo2,
   Wand2,
 } from "lucide-react";
+import type { TextElement } from "../../shared/canvas";
+import { measureTextBox } from "./TextEditorOverlay";
 import { useCanvasStore, type ToolId } from "../store/canvasStore";
 
 const TOOLS: Array<{ id: ToolId; label: string; key: string; icon: typeof Square }> = [
@@ -69,6 +75,16 @@ export function Toolbar() {
   const showAppearanceControls = DRAWING_TOOLS.has(activeTool) || hasStyledSelection;
   const showNoteSwatches =
     activeTool === "note" || selectedElements.some((el) => el?.type === "note");
+  const selectedTextElements = selectedElements.filter(
+    (el): el is TextElement => el?.type === "text"
+  );
+  const showTextControls = activeTool === "text" || selectedTextElements.length > 0;
+  const activeText = selectedTextElements[0];
+  const currentFontSize = activeText?.fontSize ?? style.fontSize;
+  const currentFontFamily = activeText?.fontFamily ?? style.fontFamily;
+  const currentBold = Boolean(activeText?.bold ?? style.bold);
+  const currentItalic = Boolean(activeText?.italic ?? style.italic);
+  const currentUnderline = Boolean(activeText?.underline ?? style.underline);
   const notePalette = theme === "dark" ? NOTE_COLORS_DARK : NOTE_COLORS_LIGHT;
 
   const patchSelected = (patch: Record<string, unknown>) => {
@@ -98,6 +114,20 @@ export function Toolbar() {
         if ("backgroundColor" in patch && el.type === "note") {
           return { type: "patch" as const, id, patch: { backgroundColor: patch.backgroundColor as string } };
         }
+        if (el.type === "text") {
+          const textPatch: Partial<TextElement> = {};
+          if ("fontSize" in patch) textPatch.fontSize = patch.fontSize as number;
+          if ("fontFamily" in patch) textPatch.fontFamily = patch.fontFamily as TextElement["fontFamily"];
+          if ("bold" in patch) textPatch.bold = patch.bold as boolean;
+          if ("italic" in patch) textPatch.italic = patch.italic as boolean;
+          if ("underline" in patch) textPatch.underline = patch.underline as boolean;
+          if (Object.keys(textPatch).length > 0) {
+            const nextSize = textPatch.fontSize ?? el.fontSize;
+            const nextBold = textPatch.bold ?? el.bold;
+            const sized = measureTextBox(el.text || "Text", nextSize, nextBold);
+            return { type: "patch" as const, id, patch: { ...textPatch, ...sized } };
+          }
+        }
         return null;
       })
       .filter((op): op is NonNullable<typeof op> => Boolean(op));
@@ -122,6 +152,136 @@ export function Toolbar() {
               >
                 <Wand2 size={13} />
                 {style.sketchy ? "Sketchy" : "Clean"}
+              </button>
+
+              <div className="toolbar-divider" />
+            </>
+          )}
+
+          {showAppearanceControls && showTextControls && (
+            <>
+              <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
+                <button
+                  className="icon-btn"
+                  style={{ height: 24, width: 24 }}
+                  title="Decrease font size"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const next = Math.max(8, currentFontSize - (currentFontSize > 28 ? 4 : 2));
+                    setStyle({ fontSize: next });
+                    patchSelected({ fontSize: next });
+                  }}
+                >
+                  <Minus size={12} />
+                </button>
+                <input
+                  type="number"
+                  min={8}
+                  max={160}
+                  value={currentFontSize}
+                  title="Font size"
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    if (!Number.isFinite(parsed)) return;
+                    const next = Math.max(8, Math.min(160, parsed));
+                    setStyle({ fontSize: next });
+                    patchSelected({ fontSize: next });
+                  }}
+                  style={{
+                    width: 40,
+                    height: 24,
+                    textAlign: "center",
+                    borderRadius: 6,
+                    border: "1px solid var(--border-subtle)",
+                    background: "var(--bg-canvas)",
+                    color: "var(--text-primary)",
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                  }}
+                />
+                <button
+                  className="icon-btn"
+                  style={{ height: 24, width: 24 }}
+                  title="Increase font size"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const next = Math.min(160, currentFontSize + (currentFontSize >= 28 ? 4 : 2));
+                    setStyle({ fontSize: next });
+                    patchSelected({ fontSize: next });
+                  }}
+                >
+                  <Plus size={12} />
+                </button>
+              </div>
+
+              <div className="toolbar-divider" />
+
+              <select
+                value={currentFontFamily}
+                title="Font family"
+                onMouseDown={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const next = e.target.value as TextElement["fontFamily"];
+                  setStyle({ fontFamily: next });
+                  patchSelected({ fontFamily: next });
+                }}
+                style={{
+                  height: 24,
+                  borderRadius: 6,
+                  border: "1px solid var(--border-subtle)",
+                  background: "var(--bg-canvas)",
+                  color: "var(--text-primary)",
+                  fontSize: 11.5,
+                  padding: "0 5px",
+                  cursor: "pointer",
+                }}
+              >
+                <option value="sans">Sans</option>
+                <option value="serif">Serif</option>
+                <option value="hand">Hand</option>
+                <option value="mono">Mono</option>
+              </select>
+
+              <div className="toolbar-divider" />
+
+              <button
+                className={`icon-btn ${currentBold ? "active" : ""}`}
+                style={{ height: 24, width: 24 }}
+                title="Bold (Ctrl+B)"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  const next = !currentBold;
+                  setStyle({ bold: next });
+                  patchSelected({ bold: next });
+                }}
+              >
+                <Bold size={13} />
+              </button>
+              <button
+                className={`icon-btn ${currentItalic ? "active" : ""}`}
+                style={{ height: 24, width: 24 }}
+                title="Italic (Ctrl+I)"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  const next = !currentItalic;
+                  setStyle({ italic: next });
+                  patchSelected({ italic: next });
+                }}
+              >
+                <Italic size={13} />
+              </button>
+              <button
+                className={`icon-btn ${currentUnderline ? "active" : ""}`}
+                style={{ height: 24, width: 24 }}
+                title="Underline (Ctrl+U)"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  const next = !currentUnderline;
+                  setStyle({ underline: next });
+                  patchSelected({ underline: next });
+                }}
+              >
+                <Underline size={13} />
               </button>
 
               <div className="toolbar-divider" />
@@ -171,24 +331,28 @@ export function Toolbar() {
                 </>
               )}
 
-              <div className="toolbar-divider" />
+              {!showTextControls && (
+                <>
+                  <div className="toolbar-divider" />
 
-              <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-                {[1.5, 2.5, 4.5].map((w, idx) => (
-                  <button
-                    key={w}
-                    className={`pill-btn ${style.strokeWidth === w ? "active" : ""}`}
-                    style={{ height: 24, padding: "0 7px", fontSize: 11 }}
-                    onClick={() => {
-                      setStyle({ strokeWidth: w });
-                      patchSelected({ strokeWidth: w });
-                    }}
-                    title={`Stroke width ${["S", "M", "L"][idx]}`}
-                  >
-                    {["S", "M", "L"][idx]}
-                  </button>
-                ))}
-              </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                    {[1.5, 2.5, 4.5].map((w, idx) => (
+                      <button
+                        key={w}
+                        className={`pill-btn ${style.strokeWidth === w ? "active" : ""}`}
+                        style={{ height: 24, padding: "0 7px", fontSize: 11 }}
+                        onClick={() => {
+                          setStyle({ strokeWidth: w });
+                          patchSelected({ strokeWidth: w });
+                        }}
+                        title={`Stroke width ${["S", "M", "L"][idx]}`}
+                      >
+                        {["S", "M", "L"][idx]}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </>
           )}
 

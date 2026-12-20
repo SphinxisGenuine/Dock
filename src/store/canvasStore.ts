@@ -33,6 +33,11 @@ export interface StyleState {
   opacity: number;
   sketchy: boolean;
   noteColor: string;
+  fontSize: number;
+  fontFamily: "sans" | "serif" | "hand" | "mono";
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
 }
 
 export type CanvasOp =
@@ -169,6 +174,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     opacity: 1,
     sketchy: false,
     noteColor: defaultNoteColorForTheme(initialTheme),
+    fontSize: 18,
+    fontFamily: "sans",
+    bold: false,
+    italic: false,
+    underline: false,
   },
 
   past: [],

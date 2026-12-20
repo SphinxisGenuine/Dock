@@ -65,6 +65,7 @@ type InteractionState =
       startWorld: Point;
       startRect: Rect;
       lockAspect: boolean;
+      startFontSize?: number;
       coalesceKey: string;
     }
   | {
@@ -747,12 +748,14 @@ export class CanvasEngine {
     const family =
       el.fontFamily === "hand"
         ? '"Segoe Print", "Comic Sans MS", cursive'
-        : el.fontFamily === "mono"
-          ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-          : 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+        : el.fontFamily === "serif"
+          ? 'Georgia, "Times New Roman", serif'
+          : el.fontFamily === "mono"
+            ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+            : 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
     ctx.save();
     ctx.fillStyle = el.color;
-    ctx.font = `${el.fontSize}px ${family}`;
+    ctx.font = `${el.italic ? "italic " : ""}${el.bold ? "700 " : ""}${el.fontSize}px ${family}`;
     ctx.textBaseline = "top";
     ctx.textAlign = el.align;
     const lines = el.text.split("\n");
@@ -760,7 +763,20 @@ export class CanvasEngine {
     const anchorX =
       el.align === "center" ? el.x + el.width / 2 : el.align === "right" ? el.x + el.width : el.x;
     for (let i = 0; i < lines.length; i += 1) {
-      ctx.fillText(lines[i] ?? "", anchorX + 2, el.y + 2 + i * lineHeight);
+      const line = lines[i] ?? "";
+      const y = el.y + 2 + i * lineHeight;
+      ctx.fillText(line, anchorX + 2, y);
+      if (el.underline && line.length > 0) {
+        const lineW = ctx.measureText(line).width;
+        const startX =
+          el.align === "center"
+            ? anchorX + 2 - lineW / 2
+            : el.align === "right"
+              ? anchorX + 2 - lineW
+              : anchorX + 2;
+        const thickness = Math.max(1, Math.round(el.fontSize / 16));
+        ctx.fillRect(startX, y + el.fontSize * 1.08, lineW, thickness);
+      }
     }
     ctx.restore();
   }
@@ -976,14 +992,17 @@ export class CanvasEngine {
         type: "text",
         x: worldPt.x,
         y: worldPt.y,
-        width: 180,
-        height: 36,
+        width: Math.max(160, Math.round(style.fontSize * 9)),
+        height: Math.round(style.fontSize * 1.6),
         opacity: style.opacity,
         text: "",
-        fontSize: 18,
+        fontSize: style.fontSize,
         color: style.strokeColor,
         align: "left",
-        fontFamily: style.sketchy ? "hand" : "sans",
+        fontFamily: style.fontFamily,
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
         createdAt: now,
         updatedAt: now,
       };
@@ -1065,7 +1084,8 @@ export class CanvasEngine {
             handle,
             startWorld: worldPt,
             startRect: b,
-            lockAspect: selEl.type === "image" || e.shiftKey,
+            lockAspect: selEl.type === "image" || selEl.type === "text" || e.shiftKey,
+            startFontSize: selEl.type === "text" ? selEl.fontSize : undefined,
             coalesceKey: `resize-${selEl.id}-${Date.now()}`,
           };
           return;
@@ -1339,11 +1359,16 @@ export class CanvasEngine {
         this.interaction.lockAspect || e.shiftKey
       );
       const targetEl = snap.document.elements[this.interaction.id];
+      const textScalePatch: Partial<TextElement> = {};
+      if (targetEl?.type === "text" && this.interaction.startFontSize && this.interaction.startRect.height > 0) {
+        const ratio = next.height / this.interaction.startRect.height;
+        textScalePatch.fontSize = Math.round(Math.min(160, Math.max(8, this.interaction.startFontSize * ratio)));
+      }
       const ops: Array<{ type: "patch"; id: string; patch: Partial<CanvasElement> }> = [
         {
           type: "patch",
           id: this.interaction.id,
-          patch: { x: next.x, y: next.y, width: next.width, height: next.height },
+          patch: { x: next.x, y: next.y, width: next.width, height: next.height, ...textScalePatch },
         },
       ];
       if (targetEl) {

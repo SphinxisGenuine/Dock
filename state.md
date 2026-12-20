@@ -24,7 +24,7 @@
 ## 2. Current Snapshot
 
 - **Project phase:** All v1 + security/perf hardening complete (`T-00` through `T-14` done & committed).
-- **Completed tickets:** `18 / 18`
+- **Completed tickets:** `20 / 20`
 - **In progress:** None
 - **Next ready ticket(s):** None — ready for real-browser QA or v2 features.
 - **Known blockers / risks:** None yet.
@@ -58,6 +58,8 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-15` | `[FRONTEND]` | Curved arrows, side anchor binding, connector resize bugfix & layer up/down controls | `T-14` | `DONE` | Agent Session 1 | `typecheck`, `test` (38/38), `build` | `SPEC.md` §§ 4, 5.3 |
 | `T-16` | `[BACKEND]` | Fix Node 20/22 `pinnedHttpGet` `{ all: true }` lookup bug breaking YouTube/link thumbnails | `T-11` | `DONE` | Agent Session 1 | `typecheck`, `linkPreview.test` (6/6), `build:server` | `SPEC.md` § 5.2 |
 | `T-17` | `[FRONTEND]` | Fix blurry PDF text on zoom (HiDPI `transform`, 2x–3x oversampling, integer CSS px, `Ctrl`+wheel vector zoom, `--scale-factor`) | `T-09` | `DONE` | Agent Session 1 | `typecheck`, `build:web` | `SPEC.md` § 5.4 |
+| `T-18` | `[FRONTEND]` | Text formatting: font size controls + corner-handle scaling, `Sans`/`Serif`/`Hand`/`Mono` fonts, Bold/Italic/Underline (`Ctrl+B/I/U`) | `T-06` | `DONE` | Agent Session 1 | `typecheck`, `test` (39/39), `build:web` | `SPEC.md` § 5.3 |
+| `T-19` | `[FRONTEND]` | Double-buffered offscreen PDF rendering to eliminate white flash/glitter during zoom | `T-17` | `DONE` | Agent Session 1 | `typecheck`, `build:web` | `SPEC.md` § 5.4 |
 
 > **Parallelism note:** Once `T-01` is `DONE`, `T-02` (`[BACKEND]`) and `T-04` (`[FRONTEND]`) can run in parallel. Once `T-02` & `T-05` are `DONE`, `T-03`, `T-06`, and `T-07` can run in parallel. Once `T-03` & `T-07` are `DONE`, `T-08` and `T-09` can run in parallel.
 
@@ -184,3 +186,11 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 ### 2026-12-20 — `T-17` `[FRONTEND]` Completed (Crisp PDF Text on Zoom)
 - **Changes:** Updated `src/pdf/PdfReader.tsx` to intercept `Ctrl`/`Meta`+wheel inside the PDF stage for true vector re-render zoom (up to `4x`), use `pdf.js` v4's official `transform` param instead of manual `ctx.setTransform`, oversample at `min(3, max(dpr, 2))` capped at `4096px` max edge with integer CSS dimensions, and set `--scale-factor` on the `TextLayer` container.
 - **Verification:** `npm run typecheck` (passed), `npm run build:web` (`dist/` built cleanly).
+
+### 2026-12-20 — `T-18` `[FRONTEND]` Completed (Text Size, Font, Bold/Italic/Underline)
+- **Changes:** Extended `TextElement` in `shared/canvas.ts` with `serif` font option and optional `bold`, `italic`, `underline`. Added text defaults to `StyleState` in `src/store/canvasStore.ts`. Added font size stepper/input (`8..160`), font dropdown (`Sans`/`Serif`/`Hand`/`Mono`), and **Bold/Italic/Underline** controls in `src/components/Toolbar.tsx` (keeps editor focus alive via `onMouseDown` preventDefault + `relatedTarget` check in `TextEditorOverlay.tsx`, plus `Ctrl+B/I/U`). Updated `src/canvas/CanvasEngine.ts` to draw styled/underlined text and proportionally scale `fontSize` when dragging text corner handles.
+- **Verification:** `npm run typecheck` (passed), `npm test` (11/11 files, 39/39 passed), `npm run build:web` (passed).
+
+### 2026-12-20 — `T-19` `[FRONTEND]` Completed (Flicker-Free Smooth PDF Zoom)
+- **Changes:** Switched `PdfPageCanvas` in `src/pdf/PdfReader.tsx` to double-buffered offscreen rendering + `90ms` debounced crisp vector re-render with instant CSS preview scaling on zoom and atomic single-frame `drawImage` swap + offscreen `TextLayer` replacement. Eliminates blank/white flashing on zoom.
+- **Verification:** `npm run typecheck` (passed), `npm run build:web` (passed).

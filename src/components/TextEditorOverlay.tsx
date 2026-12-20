@@ -6,10 +6,28 @@ interface TextEditorOverlayProps {
   element: TextElement;
 }
 
+export function measureTextBox(
+  text: string,
+  fontSize: number,
+  bold?: boolean
+): { width: number; height: number } {
+  const lines = text.split("\n");
+  const longest = lines.reduce((max, l) => Math.max(max, l.length), 1);
+  const charFactor = bold ? 0.66 : 0.6;
+  return {
+    width: Math.max(120, Math.round(longest * fontSize * charFactor + 28)),
+    height: Math.max(
+      Math.round(fontSize * 1.55),
+      Math.round(lines.length * fontSize * 1.38 + 10)
+    ),
+  };
+}
+
 export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
   const applyOps = useCanvasStore((s) => s.applyOps);
   const setEditingId = useCanvasStore((s) => s.setEditingId);
+  const setStyle = useCanvasStore((s) => s.setStyle);
 
   useEffect(() => {
     const ta = ref.current;
@@ -19,10 +37,7 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
   }, [element.id]);
 
   const measureAndPatch = (text: string) => {
-    const lines = text.split("\n");
-    const longest = lines.reduce((max, l) => Math.max(max, l.length), 1);
-    const width = Math.max(120, Math.round(longest * element.fontSize * 0.6 + 24));
-    const height = Math.max(element.fontSize * 1.5, Math.round(lines.length * element.fontSize * 1.38 + 8));
+    const { width, height } = measureTextBox(text, element.fontSize, element.bold);
     applyOps(
       { type: "patch", id: element.id, patch: { text, width, height } },
       { coalesceKey: `text-edit-${element.id}` }
@@ -39,22 +54,53 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
   const fontFamily =
     element.fontFamily === "hand"
       ? "var(--font-hand)"
-      : element.fontFamily === "mono"
-        ? "var(--font-mono)"
-        : "var(--font-sans)";
+      : element.fontFamily === "serif"
+        ? 'Georgia, "Times New Roman", serif'
+        : element.fontFamily === "mono"
+          ? "var(--font-mono)"
+          : "var(--font-sans)";
 
   return (
     <textarea
       ref={ref}
       value={element.text}
       onChange={(e) => measureAndPatch(e.target.value)}
-      onBlur={commit}
+      onBlur={(e) => {
+        // Keep editor alive when clicking toolbar formatting controls (B/I/U/font/size)
+        const next = e.relatedTarget as HTMLElement | null;
+        if (next && next.closest(".toolbar-wrap")) {
+          requestAnimationFrame(() => ref.current?.focus());
+          return;
+        }
+        commit();
+      }}
       onPointerDown={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === "Escape") {
           e.preventDefault();
           commit();
+          return;
+        }
+        if (e.ctrlKey || e.metaKey) {
+          const k = e.key.toLowerCase();
+          if (k === "b") {
+            e.preventDefault();
+            const next = !element.bold;
+            const sized = measureTextBox(element.text, element.fontSize, next);
+            setStyle({ bold: next });
+            applyOps({ type: "patch", id: element.id, patch: { bold: next, ...sized } });
+          } else if (k === "i") {
+            e.preventDefault();
+            const next = !element.italic;
+            setStyle({ italic: next });
+            applyOps({ type: "patch", id: element.id, patch: { italic: next } });
+          } else if (k === "u") {
+            e.preventDefault();
+            const next = !element.underline;
+            setStyle({ underline: next });
+            applyOps({ type: "patch", id: element.id, patch: { underline: next } });
+          }
         }
       }}
       style={{
@@ -62,7 +108,7 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
         left: element.x,
         top: element.y,
         width: Math.max(140, element.width),
-        height: Math.max(element.fontSize * 1.5, element.height),
+        height: Math.max(Math.round(element.fontSize * 1.55), element.height),
         padding: 2,
         margin: 0,
         border: "1.5px solid var(--accent)",
@@ -74,6 +120,9 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
         color: element.color,
         fontSize: element.fontSize,
         fontFamily,
+        fontWeight: element.bold ? 700 : 400,
+        fontStyle: element.italic ? "italic" : "normal",
+        textDecoration: element.underline ? "underline" : "none",
         lineHeight: 1.38,
         textAlign: element.align,
         pointerEvents: "auto",
