@@ -1,5 +1,7 @@
 import {
+  ArrowDown,
   ArrowDownToLine,
+  ArrowUp,
   ArrowUpRight,
   ArrowUpToLine,
   Circle,
@@ -52,6 +54,8 @@ export function Toolbar() {
   const applyOps = useCanvasStore((s) => s.applyOps);
   const bringToFront = useCanvasStore((s) => s.bringToFront);
   const sendToBack = useCanvasStore((s) => s.sendToBack);
+  const bringForward = useCanvasStore((s) => s.bringForward);
+  const sendBackward = useCanvasStore((s) => s.sendBackward);
   const undo = useCanvasStore((s) => s.undo);
   const redo = useCanvasStore((s) => s.redo);
 
@@ -61,7 +65,8 @@ export function Toolbar() {
   const hasStyledSelection = selectedElements.some(
     (el) => el && (el.type === "shape" || el.type === "connector" || el.type === "stroke" || el.type === "text" || el.type === "note")
   );
-  const showStyleBar = DRAWING_TOOLS.has(activeTool) || hasStyledSelection;
+  const showStyleBar = DRAWING_TOOLS.has(activeTool) || selectedIds.length > 0;
+  const showAppearanceControls = DRAWING_TOOLS.has(activeTool) || hasStyledSelection;
   const showNoteSwatches =
     activeTool === "note" || selectedElements.some((el) => el?.type === "note");
   const notePalette = theme === "dark" ? NOTE_COLORS_DARK : NOTE_COLORS_LIGHT;
@@ -103,23 +108,27 @@ export function Toolbar() {
     <div className="toolbar-wrap">
       {showStyleBar && (
         <div className="toolbar-pill" style={{ gap: 6, padding: "5px 9px" }}>
-          <button
-            className={`pill-btn ${style.sketchy ? "active" : ""}`}
-            style={{ height: 26, fontSize: 11.5, padding: "0 8px" }}
-            title="Toggle sketchy hand-drawn style"
-            onClick={() => {
-              const next = !style.sketchy;
-              setStyle({ sketchy: next });
-              patchSelected({ sketchy: next });
-            }}
-          >
-            <Wand2 size={13} />
-            {style.sketchy ? "Sketchy" : "Clean"}
-          </button>
+          {showAppearanceControls && (
+            <>
+              <button
+                className={`pill-btn ${style.sketchy ? "active" : ""}`}
+                style={{ height: 26, fontSize: 11.5, padding: "0 8px" }}
+                title="Toggle sketchy hand-drawn style"
+                onClick={() => {
+                  const next = !style.sketchy;
+                  setStyle({ sketchy: next });
+                  patchSelected({ sketchy: next });
+                }}
+              >
+                <Wand2 size={13} />
+                {style.sketchy ? "Sketchy" : "Clean"}
+              </button>
 
-          <div className="toolbar-divider" />
+              <div className="toolbar-divider" />
+            </>
+          )}
 
-          {!showNoteSwatches && (
+          {showAppearanceControls && !showNoteSwatches && (
             <>
               <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                 {STROKE_COLORS.map((color) => (
@@ -183,7 +192,7 @@ export function Toolbar() {
             </>
           )}
 
-          {showNoteSwatches && (
+          {showAppearanceControls && showNoteSwatches && (
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
               {notePalette.map((bg) => (
                 <button
@@ -202,11 +211,30 @@ export function Toolbar() {
 
           {selectedIds.length > 0 && (
             <>
-              <div className="toolbar-divider" />
+              {showAppearanceControls && <div className="toolbar-divider" />}
+              <button
+                className="icon-btn"
+                style={{ height: 26, width: 26 }}
+                title="Bring forward one layer (Alt+])"
+                aria-label="Bring forward"
+                onClick={() => bringForward(selectedIds)}
+              >
+                <ArrowUp size={14} />
+              </button>
+              <button
+                className="icon-btn"
+                style={{ height: 26, width: 26 }}
+                title="Send backward one layer (Alt+[)"
+                aria-label="Send backward"
+                onClick={() => sendBackward(selectedIds)}
+              >
+                <ArrowDown size={14} />
+              </button>
               <button
                 className="icon-btn"
                 style={{ height: 26, width: 26 }}
                 title="Bring to front (])"
+                aria-label="Bring to front"
                 onClick={() => bringToFront(selectedIds)}
               >
                 <ArrowUpToLine size={14} />
@@ -215,6 +243,7 @@ export function Toolbar() {
                 className="icon-btn"
                 style={{ height: 26, width: 26 }}
                 title="Send to back ([)"
+                aria-label="Send to back"
                 onClick={() => sendToBack(selectedIds)}
               >
                 <ArrowDownToLine size={14} />

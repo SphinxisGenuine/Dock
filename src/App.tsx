@@ -14,6 +14,7 @@ import { Toolbar } from "./components/Toolbar";
 import { TopBar } from "./components/TopBar";
 import { FloatingPdfPanel } from "./pdf/FloatingPdfPanel";
 import { PdfReader } from "./pdf/PdfReader";
+import { getConnectorGeometry } from "./lib/geometry";
 import { isSafeExternalUrl } from "./lib/urlParser";
 import { useCanvasStore } from "./store/canvasStore";
 import { useTabsStore } from "./store/tabsStore";
@@ -171,45 +172,38 @@ export function App() {
                 engine={engine}
                 renderOverlay={(visibleIds) => {
                   if (!canvasDoc) return null;
-                  return visibleIds.map((id) => {
+                  const overlayCards = visibleIds.map((id, orderIdx) => {
                     const el = canvasDoc.elements[id];
                     if (!el) return null;
+                    let node = null;
                     if (el.type === "note") {
-                      return (
+                      node = (
                         <NoteCardOverlay
-                          key={el.id}
                           element={el}
                           isEditing={editingId === el.id}
                           isSelected={selectedSet.has(el.id)}
                         />
                       );
-                    }
-                    if (el.type === "text" && editingId === el.id) {
-                      return <TextEditorOverlay key={el.id} element={el} />;
-                    }
-                    if (el.type === "file") {
-                      return (
+                    } else if (el.type === "text" && editingId === el.id) {
+                      node = <TextEditorOverlay element={el} />;
+                    } else if (el.type === "file") {
+                      node = (
                         <FileCardOverlay
-                          key={el.id}
                           element={el}
                           isSelected={selectedSet.has(el.id)}
                         />
                       );
-                    }
-                    if (el.type === "link") {
-                      return (
+                    } else if (el.type === "link") {
+                      node = (
                         <LinkCardOverlay
-                          key={el.id}
                           element={el}
                           isSelected={selectedSet.has(el.id)}
                           isHovered={hoveredLinkId === el.id}
                         />
                       );
-                    }
-                    if (el.type === "pdf") {
-                      return (
+                    } else if (el.type === "pdf") {
+                      node = (
                         <PdfCardOverlay
-                          key={el.id}
                           element={el}
                           readingState={canvasDoc.pdfReadingState[el.assetId]}
                           isSelected={selectedSet.has(el.id)}
@@ -217,8 +211,94 @@ export function App() {
                         />
                       );
                     }
-                    return null;
+                    if (!node) return null;
+                    return (
+                      <div
+                        key={el.id}
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          top: 0,
+                          zIndex: orderIdx + 1,
+                          pointerEvents: "none",
+                        }}
+                      >
+                        {node}
+                      </div>
+                    );
                   });
+
+                  // Render connectors attached to DOM cards above card overlays so links between notes/cards are never hidden
+                  const isDomCard = (elId?: string) => {
+                    if (!elId) return false;
+                    const t = canvasDoc.elements[elId]?.type;
+                    return t === "note" || t === "link" || t === "pdf" || t === "file";
+                  };
+                  const topArrows = visibleIds
+                    .map((id) => canvasDoc.elements[id])
+                    .filter(
+                      (el): el is Extract<typeof el, { type: "connector" }> =>
+                        Boolean(
+                          el &&
+                            el.type === "connector" &&
+                            (isDomCard(el.startBinding?.elementId) || isDomCard(el.endBinding?.elementId))
+                        )
+                    );
+
+                  return (
+                    <>
+                      {overlayCards}
+                      {topArrows.length > 0 && (
+                        <svg
+                          width="1"
+                          height="1"
+                          style={{
+                            position: "absolute",
+                            left: 0,
+                            top: 0,
+                            overflow: "visible",
+                            zIndex: visibleIds.length + 5,
+                            pointerEvents: "none",
+                          }}
+                        >
+                          {topArrows.map((conn) => {
+                            const { start, cp, end, isCurved } = getConnectorGeometry(conn);
+                            const from = isCurved ? cp : start;
+                            const angle = Math.atan2(end.y - from.y, end.x - from.x);
+                            const headLen = Math.max(10, conn.strokeWidth * 4.5);
+                            const x1 = end.x - headLen * Math.cos(angle - Math.PI / 6);
+                            const y1 = end.y - headLen * Math.sin(angle - Math.PI / 6);
+                            const x2 = end.x - headLen * Math.cos(angle + Math.PI / 6);
+                            const y2 = end.y - headLen * Math.sin(angle + Math.PI / 6);
+                            const d = isCurved
+                              ? `M ${start.x} ${start.y} Q ${cp.x} ${cp.y} ${end.x} ${end.y}`
+                              : `M ${start.x} ${start.y} L ${end.x} ${end.y}`;
+                            return (
+                              <g key={conn.id} opacity={conn.opacity}>
+                                <path
+                                  d={d}
+                                  fill="none"
+                                  stroke={conn.strokeColor}
+                                  strokeWidth={conn.strokeWidth}
+                                  strokeLinecap="round"
+                                />
+                                {conn.connectorKind === "arrow" && (
+                                  <path
+                                    d={`M ${x1} ${y1} L ${end.x} ${end.y} L ${x2} ${y2}`}
+                                    fill="none"
+                                    stroke={conn.strokeColor}
+                                    strokeWidth={conn.strokeWidth}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  />
+                                )}
+                              </g>
+                            );
+                          })}
+                        </svg>
+                      )}
+                    </>
+                  );
                 }}
               >
                 <Toolbar />

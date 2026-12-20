@@ -24,7 +24,7 @@
 ## 2. Current Snapshot
 
 - **Project phase:** All v1 + security/perf hardening complete (`T-00` through `T-14` done & committed).
-- **Completed tickets:** `15 / 15`
+- **Completed tickets:** `16 / 16`
 - **In progress:** None
 - **Next ready ticket(s):** None — ready for real-browser QA or v2 features.
 - **Known blockers / risks:** None yet.
@@ -55,6 +55,7 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-12` | `[FRONTEND]` | High-priority perf fixes (diff undo/redo, decoupled camera, minimap offscreen cache, dot-grid pattern, stroke `Path2D` cache) | `T-10` | `DONE` | Agent Session 1 | `typecheck`, `test` (34/34), `build` | `SPEC.md` § 6 |
 | `T-13` | `[BACKEND]` | Med+low fixes (SVG sandbox CSP, attachment disposition, `realpath` checks, `assetFileCache`, body limits, `fsync`, 40MP cap, slim save response, `dist/` relative path + immutable cache, URL validation, safe entities) | `T-11` | `DONE` | Agent Session 1 | `tsc:server`, BE tests (16/16), `build:server` | `SPEC.md` §§ 6, 7 |
 | `T-14` | `[FRONTEND]` | Med+low fixes ($O(k\log k)$ z-order culling, `Map` LRU `ImageCache`, memoized overlays + Markdown, `LinkCardOverlay` hover fix, `PdfReader` resize debounce + `page.cleanup` + parallel TOC + floating key scoping, safe URL guards, sequential PDF drop, cache reset on folder switch) | `T-12`, `T-13` | `DONE` | Agent Session 1 | `typecheck`, `test` (35/35), `build` | `SPEC.md` §§ 5.2, 5.4, 6 |
+| `T-15` | `[FRONTEND]` | Curved arrows, side anchor binding, connector resize bugfix & layer up/down controls | `T-14` | `DONE` | Agent Session 1 | `typecheck`, `test` (38/38), `build` | `SPEC.md` §§ 4, 5.3 |
 
 > **Parallelism note:** Once `T-01` is `DONE`, `T-02` (`[BACKEND]`) and `T-04` (`[FRONTEND]`) can run in parallel. Once `T-02` & `T-05` are `DONE`, `T-03`, `T-06`, and `T-07` can run in parallel. Once `T-03` & `T-07` are `DONE`, `T-08` and `T-09` can run in parallel.
 
@@ -169,3 +170,7 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 ### 2026-12-20 — `T-14` `[FRONTEND]` Completed (Medium + Low Perf, Security & UX Fixes)
 - **Changes:** Updated `src/lib/api.ts` for slim `SaveCanvasResponse`. Added `isSafeExternalUrl` in `src/lib/urlParser.ts` and guarded `LinkCardOverlay` + `App.tsx` `window.open`. Upgraded `src/canvas/imageCache.ts` to $O(1)$ `Map`-order LRU clearing `img.src` on eviction. Updated `src/canvas/CanvasEngine.ts` with `zIndexMap` ($O(k\log k)$ visible sort), `clearCaches()` on folder switch, and canvas-driven `hoveredId` so `LinkCardOverlay` hover actions trigger reliably. Wrapped all 4 card overlays in `React.memo` and memoized Markdown in `NoteCardOverlay`. Updated `src/pdf/PdfReader.tsx` with `120ms` debounced `ResizeObserver`, `page.cleanup()`, parallel TOC resolution, and focus/hover-scoped floating keyboard shortcuts. Sequenced PDF upload before cover extraction in `src/canvas/ingestion.ts`. Updated tests (`tests/urlParser.test.ts`, `tests/canvasStore.test.ts`).
 - **Verification:** `npm run typecheck` (passed), `npm test` (10/10 files, 35/35 passed), `npm run build` (`dist/` 11.09s + `dist-server/index.js` 53.7kb).
+
+### 2026-12-20 — `T-15` `[FRONTEND]` Completed (Curved Arrows, Anchor Binding & Layer Controls)
+- **Changes:** Extended `ConnectorElement` in `shared/canvas.ts` with `curveOffset`, `startBinding`, and `endBinding`. Added `getConnectorGeometry`, `getAnchorPoints`, `findNearestAnchor`, `hitTestConnectorHandle`, `hitTestAnchorPoint`, `computeCurveOffsetFromPoint`, and `syncBoundConnectors` in `src/lib/geometry.ts` (fixed bounds & quadratic Bezier hit-testing). Upgraded `src/canvas/roughCache.ts` with `generator.curve` for sketchy curved arrows. Fixed connector resize/jump/disappear bug in `src/canvas/CanvasEngine.ts` (connectors now use dedicated start/curve/end circular handles instead of box `resizeRect`, fixed stale `document.camera` cursor zoom ref), added 4 circular side anchor dots on selected boxes/cards that drag out bound arrows and snap to targets, and auto-sync bound arrows when boxes move/resize. Added `bringForward`/`sendBackward` to `src/store/canvasStore.ts`, exposed all 4 layer buttons in `src/components/Toolbar.tsx` for any selection, added CSS `zIndex` ordering on DOM card overlays, and rendered card-bound arrows in a top `<svg>` layer in `src/App.tsx`. Added `tests/connectors.test.ts`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (11/11 files, 38/38 passed), `npm run build` (`dist/` 18.6s + `dist-server/index.js` 53.7kb).

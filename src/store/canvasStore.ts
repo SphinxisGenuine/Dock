@@ -130,6 +130,8 @@ export interface CanvasStoreState {
   applyOps: (ops: CanvasOp | CanvasOp[], opts?: ApplyOpsOptions) => void;
   bringToFront: (ids: string[]) => void;
   sendToBack: (ids: string[]) => void;
+  bringForward: (ids: string[]) => void;
+  sendBackward: (ids: string[]) => void;
   undo: () => void;
   redo: () => void;
   flushSave: () => Promise<void>;
@@ -488,6 +490,36 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const rest = doc.zOrder.filter((id) => !target.has(id));
     const moved = doc.zOrder.filter((id) => target.has(id));
     get().applyOps({ type: "reorder", zOrder: [...moved, ...rest] });
+  },
+
+  bringForward(ids: string[]) {
+    const doc = get().document;
+    if (!doc || ids.length === 0) return;
+    const target = new Set(ids);
+    const next = [...doc.zOrder];
+    for (let i = next.length - 2; i >= 0; i -= 1) {
+      if (target.has(next[i]!) && !target.has(next[i + 1]!)) {
+        const tmp = next[i]!;
+        next[i] = next[i + 1]!;
+        next[i + 1] = tmp;
+      }
+    }
+    get().applyOps({ type: "reorder", zOrder: next });
+  },
+
+  sendBackward(ids: string[]) {
+    const doc = get().document;
+    if (!doc || ids.length === 0) return;
+    const target = new Set(ids);
+    const next = [...doc.zOrder];
+    for (let i = 1; i < next.length; i += 1) {
+      if (target.has(next[i]!) && !target.has(next[i - 1]!)) {
+        const tmp = next[i]!;
+        next[i] = next[i - 1]!;
+        next[i - 1] = tmp;
+      }
+    }
+    get().applyOps({ type: "reorder", zOrder: next });
   },
 
   undo() {

@@ -2,9 +2,11 @@ import { getStroke } from "perfect-freehand";
 import rough from "roughjs";
 import type { RoughCanvas } from "roughjs/bin/canvas";
 import type {
+  AnchorSide,
   CameraState,
   CanvasDocument,
   CanvasElement,
+  ConnectorBinding,
   ConnectorElement,
   NoteElement,
   ShapeElement,
@@ -12,18 +14,27 @@ import type {
   TextElement,
 } from "../../shared/canvas";
 import {
+  computeCurveOffsetFromPoint,
+  findNearestAnchor,
+  getAnchorPoints,
+  getConnectorGeometry,
   getElementBounds,
   getResizeHandles,
   handleCursor,
+  hitTestAnchorPoint,
+  hitTestConnectorHandle,
   hitTestElement,
   hitTestHandle,
+  isConnectableElement,
   normalizeRect,
   rectsIntersect,
   resizeRect,
   screenToWorld,
+  syncBoundConnectors,
   unionBounds,
   worldToScreen,
   zoomAroundPoint,
+  type ConnectorHandleId,
   type HandleId,
   type Point,
   type Rect,
@@ -68,7 +79,16 @@ type InteractionState =
       id: string;
       kind: "line" | "arrow";
       startWorld: Point;
+      startBinding?: ConnectorBinding;
+      snapTarget: { elementId: string; side: AnchorSide; x: number; y: number } | null;
       created: boolean;
+    }
+  | {
+      mode: "drag-connector-handle";
+      id: string;
+      handle: ConnectorHandleId;
+      snapTarget: { elementId: string; side: AnchorSide; x: number; y: number } | null;
+      coalesceKey: string;
     }
   | {
       mode: "draw-stroke";
@@ -471,7 +491,15 @@ export class CanvasEngine {
 
     if (selectedBounds.length === 1) {
       const onlyEl = doc.elements[selectedIds[0]!];
-      this.drawSelectionBox(ctx, selectedBounds[0]!, cam.zoom, onlyEl?.type !== "stroke");
+      if (onlyEl?.type === "connector") {
+        this.drawConnectorHandles(ctx, onlyEl, cam.zoom);
+      } else {
+        this.drawSelectionBox(ctx, selectedBounds[0]!, cam.zoom, onlyEl?.type !== "stroke");
+        // Draw 4 circular side connection dots outside the selection box
+        if (onlyEl && isConnectableElement(onlyEl)) {
+          this.drawConnectionAnchors(ctx, onlyEl, cam.zoom, null);
+        }
+      }
     } else if (selectedBounds.length > 1) {
       for (const r of selectedBounds) {
         ctx.save();
@@ -502,6 +530,17 @@ export class CanvasEngine {
         this.scheduleRender();
       } else {
         this.highlightId = null;
+      }
+    }
+
+    // Highlight snap anchor targets while drawing/reconnecting a connector
+    if (
+      (this.interaction.mode === "draw-connector" || this.interaction.mode === "drag-connector-handle") &&
+      this.interaction.snapTarget
+    ) {
+      const targetEl = doc.elements[this.interaction.snapTarget.elementId];
+      if (targetEl) {
+        this.drawConnectionAnchors(ctx, targetEl, cam.zoom, this.interaction.snapTarget.side);
       }
     }
 
@@ -556,29 +595,94 @@ export class CanvasEngine {
   }
 
   private drawConnector(ctx: CanvasRenderingContext2D, el: ConnectorElement): void {
-    const p0 = el.points[0] ?? [0, 0];
-    const p1 = el.points[el.points.length - 1] ?? [el.width, el.height];
+    const { start, cp, end, isCurved } = getConnectorGeometry(el);
 
     ctx.save();
-    ctx.translate(el.x, el.y);
     ctx.strokeStyle = el.strokeColor;
     ctx.lineWidth = el.strokeWidth;
     ctx.lineCap = "round";
 
     if (el.sketchy && this.roughCanvas) {
+      ctx.save();
+      ctx.translate(el.x, el.y);
       const { drawable } = this.roughCache.getConnector(el);
       this.roughCanvas.draw(drawable);
+      ctx.restore();
     } else {
       ctx.beginPath();
-      ctx.moveTo(p0[0], p0[1]);
-      ctx.lineTo(p1[0], p1[1]);
+      ctx.moveTo(start.x, start.y);
+      if (isCurved) {
+        ctx.quadraticCurveTo(cp.x, cp.y, end.x, end.y);
+      } else {
+        ctx.lineTo(end.x, end.y);
+      }
       ctx.stroke();
     }
 
     if (el.connectorKind === "arrow") {
-      drawArrowhead(ctx, { x: p0[0], y: p0[1] }, { x: p1[0], y: p1[1] }, el.strokeWidth);
+      // Arrowhead points along true tangent at t = 1
+      const tangentFrom = isCurved ? cp : start;
+      drawArrowhead(ctx, tangentFrom, end, el.strokeWidth);
     }
     ctx.restore();
+  }
+
+  private drawConnectorHandles(
+    ctx: CanvasRenderingContext2D,
+    el: ConnectorElement,
+    zoom: number
+  ): void {
+    const { start, mid, end } = getConnectorGeometry(el);
+    const r = 5.5 / zoom;
+    const lw = 1.6 / zoom;
+
+    const drawDot = (pt: Point, fill: string, stroke: string, radius = r) => {
+      ctx.save();
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    drawDot(start, el.startBinding ? "#22c55e" : "#ffffff", el.startBinding ? "#15803d" : "#2563eb");
+    drawDot(end, el.endBinding ? "#22c55e" : "#ffffff", el.endBinding ? "#15803d" : "#2563eb");
+    drawDot(mid, "#2563eb", "#ffffff", 4.8 / zoom);
+  }
+
+  private drawConnectionAnchors(
+    ctx: CanvasRenderingContext2D,
+    el: CanvasElement,
+    zoom: number,
+    highlightSide: AnchorSide | null
+  ): void {
+    const offsetOut = 14 / Math.max(0.25, zoom);
+    const baseR = 4.6 / Math.max(0.25, zoom);
+    const lw = 1.4 / Math.max(0.25, zoom);
+
+    for (const a of getAnchorPoints(el)) {
+      const px = a.side === "left" ? a.x - offsetOut : a.side === "right" ? a.x + offsetOut : a.x;
+      const py = a.side === "top" ? a.y - offsetOut : a.side === "bottom" ? a.y + offsetOut : a.y;
+      const active = highlightSide === a.side;
+      ctx.save();
+      if (active) {
+        ctx.fillStyle = "rgba(37, 99, 235, 0.22)";
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, 10 / Math.max(0.25, zoom), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = active ? "#2563eb" : "#dbeafe";
+      ctx.strokeStyle = "#2563eb";
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.arc(active ? a.x : px, active ? a.y : py, active ? baseR * 1.25 : baseR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   private drawStroke(ctx: CanvasRenderingContext2D, el: StrokeElement, useCache = true): void {
@@ -820,13 +924,23 @@ export class CanvasEngine {
       return;
     }
 
-    // Connector creation
+    // Connector creation (snap start point to nearby connectable box anchor)
     if (tool === "line" || tool === "arrow") {
+      const candidates = this.spatialIndex.queryPoint(worldPt, 30 / snap.camera.zoom);
+      const snapStart = findNearestAnchor(
+        worldPt,
+        snap.document.elements,
+        candidates,
+        new Set(),
+        26 / snap.camera.zoom
+      );
       this.interaction = {
         mode: "draw-connector",
         id: `conn-${crypto.randomUUID().slice(0, 8)}`,
         kind: tool,
-        startWorld: worldPt,
+        startWorld: snapStart ? { x: snapStart.x, y: snapStart.y } : worldPt,
+        startBinding: snapStart ? { elementId: snapStart.elementId, side: snapStart.side } : undefined,
+        snapTarget: null,
         created: false,
       };
       return;
@@ -904,10 +1018,39 @@ export class CanvasEngine {
       return;
     }
 
-    // Select mode: check resize handles first
+    // Select mode: check connector handles, connection anchors, and resize handles first
     if (snap.selectedIds.length === 1) {
       const selEl = snap.document.elements[snap.selectedIds[0]!];
-      if (selEl && selEl.type !== "stroke") {
+      if (selEl?.type === "connector") {
+        const ch = hitTestConnectorHandle(worldPt, selEl, snap.camera.zoom);
+        if (ch) {
+          this.interaction = {
+            mode: "drag-connector-handle",
+            id: selEl.id,
+            handle: ch,
+            snapTarget: null,
+            coalesceKey: `conn-h-${selEl.id}-${ch}-${Date.now()}`,
+          };
+          return;
+        }
+      } else if (selEl && isConnectableElement(selEl)) {
+        // Dragging from one of the 4 circular side anchor dots creates a bound arrow!
+        const anchor = hitTestAnchorPoint(worldPt, selEl, snap.camera.zoom);
+        if (anchor) {
+          this.interaction = {
+            mode: "draw-connector",
+            id: `conn-${crypto.randomUUID().slice(0, 8)}`,
+            kind: "arrow",
+            startWorld: { x: anchor.x, y: anchor.y },
+            startBinding: { elementId: selEl.id, side: anchor.side },
+            snapTarget: null,
+            created: false,
+          };
+          return;
+        }
+      }
+
+      if (selEl && selEl.type !== "stroke" && selEl.type !== "connector") {
         const b = getElementBounds(selEl);
         const pad = 4 / snap.camera.zoom;
         const handle = hitTestHandle(
@@ -1020,11 +1163,20 @@ export class CanvasEngine {
     }
 
     if (this.interaction.mode === "draw-connector") {
-      const dx = worldPt.x - this.interaction.startWorld.x;
-      const dy = worldPt.y - this.interaction.startWorld.y;
-      if (!this.interaction.created && Math.hypot(dx, dy) < 4) return;
+      const snapRadius = 26 / snap.camera.zoom;
+      const exclude = new Set<string>([this.interaction.id]);
+      if (this.interaction.startBinding) exclude.add(this.interaction.startBinding.elementId);
+      const candidates = this.spatialIndex.queryPoint(worldPt, snapRadius * 1.4);
+      const snapEnd = findNearestAnchor(worldPt, snap.document.elements, candidates, exclude, snapRadius);
+      this.interaction.snapTarget = snapEnd;
+
+      const endPt = snapEnd ? { x: snapEnd.x, y: snapEnd.y } : worldPt;
+      const dx = endPt.x - this.interaction.startWorld.x;
+      const dy = endPt.y - this.interaction.startWorld.y;
+      if (!this.interaction.created && Math.hypot(dx, dy) < 6) return;
       const now = new Date().toISOString();
       const style = store.style;
+      const existing = snap.document.elements[this.interaction.id] as ConnectorElement | undefined;
       const conn: ConnectorElement = {
         id: this.interaction.id,
         type: "connector",
@@ -1037,19 +1189,82 @@ export class CanvasEngine {
           [0, 0],
           [dx, dy],
         ],
+        startBinding: this.interaction.startBinding,
+        endBinding: snapEnd ? { elementId: snapEnd.elementId, side: snapEnd.side } : undefined,
         opacity: style.opacity,
         strokeColor: style.strokeColor,
         strokeWidth: style.strokeWidth,
         sketchy: style.sketchy,
-        seed: this.interaction.created
-          ? (snap.document.elements[this.interaction.id] as ConnectorElement | undefined)?.seed ?? randomSeed()
-          : randomSeed(),
-        createdAt: now,
+        seed: this.interaction.created ? existing?.seed ?? randomSeed() : randomSeed(),
+        createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
       this.interaction.created = true;
       store.applyOps({ type: "upsert", element: conn }, { coalesceKey: `draw-${conn.id}` });
       store.select([conn.id]);
+      return;
+    }
+
+    if (this.interaction.mode === "drag-connector-handle") {
+      const el = snap.document.elements[this.interaction.id];
+      if (!el || el.type !== "connector") return;
+      const geom = getConnectorGeometry(el);
+      if (this.interaction.handle === "curve") {
+        const nextCurve = computeCurveOffsetFromPoint(geom.start, geom.end, worldPt);
+        store.applyOps(
+          { type: "patch", id: el.id, patch: { curveOffset: nextCurve } },
+          { coalesceKey: this.interaction.coalesceKey }
+        );
+        return;
+      }
+
+      const snapRadius = 26 / snap.camera.zoom;
+      const exclude = new Set<string>([el.id]);
+      if (this.interaction.handle === "start" && el.endBinding) {
+        exclude.add(el.endBinding.elementId);
+      } else if (this.interaction.handle === "end" && el.startBinding) {
+        exclude.add(el.startBinding.elementId);
+      }
+      const candidates = this.spatialIndex.queryPoint(worldPt, snapRadius * 1.4);
+      const snapped = findNearestAnchor(worldPt, snap.document.elements, candidates, exclude, snapRadius);
+      this.interaction.snapTarget = snapped;
+
+      const targetPt = snapped ? { x: snapped.x, y: snapped.y } : worldPt;
+      const nextStart = this.interaction.handle === "start" ? targetPt : geom.start;
+      const nextEnd = this.interaction.handle === "end" ? targetPt : geom.end;
+      const dx = nextEnd.x - nextStart.x;
+      const dy = nextEnd.y - nextStart.y;
+      const bindingPatch: Partial<ConnectorElement> =
+        this.interaction.handle === "start"
+          ? {
+              startBinding: snapped
+                ? { elementId: snapped.elementId, side: snapped.side }
+                : undefined,
+            }
+          : {
+              endBinding: snapped
+                ? { elementId: snapped.elementId, side: snapped.side }
+                : undefined,
+            };
+
+      store.applyOps(
+        {
+          type: "patch",
+          id: el.id,
+          patch: {
+            x: nextStart.x,
+            y: nextStart.y,
+            width: dx,
+            height: dy,
+            points: [
+              [0, 0],
+              [dx, dy],
+            ],
+            ...bindingPatch,
+          },
+        },
+        { coalesceKey: this.interaction.coalesceKey }
+      );
       return;
     }
 
@@ -1077,11 +1292,38 @@ export class CanvasEngine {
       const dx = worldPt.x - this.interaction.startWorld.x;
       const dy = worldPt.y - this.interaction.startWorld.y;
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
-      const ops = Array.from(this.interaction.initialRects.entries()).map(([id, origin]) => ({
-        type: "patch" as const,
-        id,
-        patch: { x: origin.x + dx, y: origin.y + dy },
-      }));
+      const movedIds = new Set(this.interaction.initialRects.keys());
+      const simulatedElements: Record<string, CanvasElement> = { ...snap.document.elements };
+      const ops: Array<{ type: "patch"; id: string; patch: Partial<CanvasElement> }> = [];
+
+      for (const [id, origin] of this.interaction.initialRects.entries()) {
+        const currentEl = snap.document.elements[id];
+        if (!currentEl) continue;
+        const patch: Partial<CanvasElement> =
+          currentEl.type === "connector"
+            ? {
+                x: origin.x + dx,
+                y: origin.y + dy,
+                // Detach bindings if user drags connector body alone without its attached boxes
+                ...(currentEl.startBinding && !movedIds.has(currentEl.startBinding.elementId)
+                  ? { startBinding: undefined }
+                  : {}),
+                ...(currentEl.endBinding && !movedIds.has(currentEl.endBinding.elementId)
+                  ? { endBinding: undefined }
+                  : {}),
+              }
+            : { x: origin.x + dx, y: origin.y + dy };
+        simulatedElements[id] = { ...currentEl, ...patch } as CanvasElement;
+        ops.push({ type: "patch", id, patch });
+      }
+
+      // Keep any bound connectors glued to moved boxes/cards
+      for (const connPatch of syncBoundConnectors(simulatedElements, movedIds)) {
+        if (!movedIds.has(connPatch.id)) {
+          ops.push({ type: "patch", id: connPatch.id, patch: connPatch.patch });
+        }
+      }
+
       store.applyOps(ops, { coalesceKey: this.interaction.coalesceKey });
       return;
     }
@@ -1096,14 +1338,24 @@ export class CanvasEngine {
         dy,
         this.interaction.lockAspect || e.shiftKey
       );
-      store.applyOps(
+      const targetEl = snap.document.elements[this.interaction.id];
+      const ops: Array<{ type: "patch"; id: string; patch: Partial<CanvasElement> }> = [
         {
           type: "patch",
           id: this.interaction.id,
           patch: { x: next.x, y: next.y, width: next.width, height: next.height },
         },
-        { coalesceKey: this.interaction.coalesceKey }
-      );
+      ];
+      if (targetEl) {
+        const simulated: Record<string, CanvasElement> = {
+          ...snap.document.elements,
+          [this.interaction.id]: { ...targetEl, ...next },
+        };
+        for (const connPatch of syncBoundConnectors(simulated, new Set([this.interaction.id]))) {
+          ops.push({ type: "patch", id: connPatch.id, patch: connPatch.patch });
+        }
+      }
+      store.applyOps(ops, { coalesceKey: this.interaction.coalesceKey });
       return;
     }
 
@@ -1128,13 +1380,25 @@ export class CanvasEngine {
     } else if (snap.activeTool === "select") {
       if (snap.selectedIds.length === 1) {
         const selEl = snap.document.elements[snap.selectedIds[0]!];
-        if (selEl && selEl.type !== "stroke") {
+        if (selEl?.type === "connector") {
+          const ch = hitTestConnectorHandle(worldPt, selEl, snap.camera.zoom);
+          if (ch) {
+            this.canvas.style.cursor = ch === "curve" ? "grab" : "crosshair";
+            return;
+          }
+        } else if (selEl && isConnectableElement(selEl)) {
+          if (hitTestAnchorPoint(worldPt, selEl, snap.camera.zoom)) {
+            this.canvas.style.cursor = "crosshair";
+            return;
+          }
+        }
+        if (selEl && selEl.type !== "stroke" && selEl.type !== "connector") {
           const b = getElementBounds(selEl);
-          const pad = 4 / snap.document.camera.zoom;
+          const pad = 4 / snap.camera.zoom;
           const handle = hitTestHandle(
             worldPt,
             { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 },
-            snap.document.camera.zoom
+            snap.camera.zoom
           );
           if (handle) {
             this.canvas.style.cursor = handleCursor(handle);
@@ -1291,11 +1555,15 @@ export class CanvasEngine {
       return;
     }
     if (e.key === "]" && snap.selectedIds.length > 0) {
-      store.bringToFront(snap.selectedIds);
+      e.preventDefault();
+      if (e.altKey) store.bringForward(snap.selectedIds);
+      else store.bringToFront(snap.selectedIds);
       return;
     }
     if (e.key === "[" && snap.selectedIds.length > 0) {
-      store.sendToBack(snap.selectedIds);
+      e.preventDefault();
+      if (e.altKey) store.sendBackward(snap.selectedIds);
+      else store.sendToBack(snap.selectedIds);
       return;
     }
 

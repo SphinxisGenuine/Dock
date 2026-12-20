@@ -65,11 +65,20 @@ export interface ShapeElement extends BaseElement {
 }
 
 export type ConnectorKind = "line" | "arrow";
+export type AnchorSide = "top" | "right" | "bottom" | "left";
+
+export interface ConnectorBinding {
+  elementId: string;
+  side: AnchorSide;
+}
 
 export interface ConnectorElement extends BaseElement {
   type: "connector";
   connectorKind: ConnectorKind;
-  points: Array<[number, number]>; // relative to (x, y)
+  points: Array<[number, number]>; // [start, end] relative to (x, y)
+  curveOffset?: number; // perpendicular bend offset in world px (0/undefined = straight)
+  startBinding?: ConnectorBinding;
+  endBinding?: ConnectorBinding;
   strokeColor: string;
   strokeWidth: number;
   sketchy: boolean;

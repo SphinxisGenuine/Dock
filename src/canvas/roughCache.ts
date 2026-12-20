@@ -30,6 +30,7 @@ function connectorKey(el: ConnectorElement): string {
     el.connectorKind,
     el.seed,
     pts,
+    Math.round((el.curveOffset ?? 0) * 10),
     el.strokeColor,
     el.strokeWidth,
     el.sketchy ? 1 : 0,
@@ -94,12 +95,40 @@ export class RoughDrawableCache {
 
     const p0 = el.points[0] ?? [0, 0];
     const p1 = el.points[el.points.length - 1] ?? [el.width, el.height];
-    const drawable = generator.line(p0[0], p0[1], p1[0], p1[1], {
-      seed: el.seed,
-      stroke: el.strokeColor,
-      strokeWidth: el.strokeWidth,
-      roughness: 1.1,
-    });
+    const offset = el.curveOffset ?? 0;
+    const dx = p1[0] - p0[0];
+    const dy = p1[1] - p0[1];
+    const len = Math.hypot(dx, dy);
+
+    let drawable: Drawable;
+    if (len > 1 && Math.abs(offset) >= 0.5) {
+      const mx = (p0[0] + p1[0]) / 2;
+      const my = (p0[1] + p1[1]) / 2;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const midX = mx + nx * offset * 0.5;
+      const midY = my + ny * offset * 0.5;
+      drawable = generator.curve(
+        [
+          [p0[0], p0[1]],
+          [midX, midY],
+          [p1[0], p1[1]],
+        ],
+        {
+          seed: el.seed,
+          stroke: el.strokeColor,
+          strokeWidth: el.strokeWidth,
+          roughness: 1.0,
+        }
+      );
+    } else {
+      drawable = generator.line(p0[0], p0[1], p1[0], p1[1], {
+        seed: el.seed,
+        stroke: el.strokeColor,
+        strokeWidth: el.strokeWidth,
+        roughness: 1.1,
+      });
+    }
 
     this.store(el.id, { key, drawable });
     return { drawable, cacheHit: false };
