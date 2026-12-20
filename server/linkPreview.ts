@@ -334,7 +334,7 @@ export class LinkPreviewService {
 
   private async resolveAndAssertSafe(
     rawUrl: string
-  ): Promise<{ parsed: URL; pinnedIp: string; pinnedFamily: 4 | 6 }> {
+  ): Promise<{ parsed: URL; pinnedRecords: Array<{ address: string; family: 4 | 6 }> }> {
     let parsed: URL;
     try {
       parsed = new URL(rawUrl);
@@ -356,7 +356,7 @@ export class LinkPreviewService {
       if (isPrivateOrReservedIp(cleanHost)) {
         throw new WorkspaceError("Blocked private or loopback IP", 400, "SSRF_BLOCKED");
       }
-      return { parsed, pinnedIp: cleanHost, pinnedFamily: ipVersion };
+      return { parsed, pinnedRecords: [{ address: cleanHost, family: ipVersion }] };
     }
 
     let records: Array<{ address: string; family: number }>;
@@ -375,15 +375,19 @@ export class LinkPreviewService {
       }
     }
 
-    const chosen = records[0]!;
-    const family: 4 | 6 = chosen.family === 6 || net.isIP(chosen.address) === 6 ? 6 : 4;
-    return { parsed, pinnedIp: chosen.address, pinnedFamily: family };
+    // Prefer IPv4 first for networks without IPv6 routing, while keeping all validated records for Happy Eyeballs
+    const pinnedRecords = records
+      .map((r): { address: string; family: 4 | 6 } => ({
+        address: r.address,
+        family: r.family === 6 || net.isIP(r.address) === 6 ? 6 : 4,
+      }))
+      .sort((a, b) => a.family - b.family);
+    return { parsed, pinnedRecords };
   }
 
   private pinnedHttpGet(
     url: URL,
-    pinnedIp: string,
-    pinnedFamily: 4 | 6,
+    pinnedRecords: Array<{ address: string; family: 4 | 6 }>,
     accept: string,
     maxBytes: number
   ): Promise<{
@@ -393,6 +397,7 @@ export class LinkPreviewService {
   }> {
     return new Promise((resolve, reject) => {
       const mod = url.protocol === "https:" ? https : http;
+      const first = pinnedRecords[0]!;
       const req = mod.request(
         {
           protocol: url.protocol,
@@ -406,9 +411,16 @@ export class LinkPreviewService {
             Accept: accept,
             Host: url.host,
           },
-          // Pin the exact pre-validated IP to prevent DNS rebinding TOCTOU
-          lookup: (_host, _opts, cb) => {
-            cb(null, pinnedIp, pinnedFamily);
+          // Pin pre-validated IPs to prevent DNS rebinding TOCTOU; support Node 20/22 { all: true } Happy Eyeballs!
+          lookup: (_host, opts, cb) => {
+            if (opts && typeof opts === "object" && opts.all) {
+              (cb as unknown as (err: null, addresses: Array<{ address: string; family: number }>) => void)(
+                null,
+                pinnedRecords
+              );
+            } else {
+              cb(null, first.address, first.family);
+            }
           },
         },
         (res) => {
@@ -467,7 +479,7 @@ export class LinkPreviewService {
   ): Promise<{ ok: boolean; status: number; headers: Headers; body: Buffer }> {
     let currentUrl = rawUrl;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      const { parsed, pinnedIp, pinnedFamily } = await this.resolveAndAssertSafe(currentUrl);
+      const { parsed, pinnedRecords } = await this.resolveAndAssertSafe(currentUrl);
 
       if (this.customFetchFn) {
         const controller = new AbortController();
@@ -494,7 +506,7 @@ export class LinkPreviewService {
         }
       }
 
-      const res = await this.pinnedHttpGet(parsed, pinnedIp, pinnedFamily, accept, maxBytes);
+      const res = await this.pinnedHttpGet(parsed, pinnedRecords, accept, maxBytes);
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get("location");
         if (!location || hop === MAX_REDIRECTS) {

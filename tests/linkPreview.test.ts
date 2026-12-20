@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
@@ -223,5 +224,39 @@ describe("POST /api/links/preview", () => {
     expect(redirectRes.status).toBe(200);
     const redirectData = (await redirectRes.json()) as LinkPreviewResponse;
     expect(redirectData.metaStatus).toBe("fallback");
+  });
+
+  it("pinnedHttpGet handles Node 20/22 { all: true } lookup callbacks", async () => {
+    const root = await makeTempDir("parking-pin-");
+    const { linkPreview } = createApp({
+      configPath: path.join(root, "config.json"),
+      defaultDir: path.join(root, "Board"),
+    });
+
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("pinned-ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    try {
+      const url = new URL(`http://fake.test:${port}/check`);
+      const res = await (
+        linkPreview as unknown as {
+          pinnedHttpGet: (
+            u: URL,
+            records: Array<{ address: string; family: 4 | 6 }>,
+            accept: string,
+            maxBytes: number
+          ) => Promise<{ status: number; body: Buffer }>;
+        }
+      ).pinnedHttpGet(url, [{ address: "127.0.0.1", family: 4 }], "*/*", 1024);
+
+      expect(res.status).toBe(200);
+      expect(res.body.toString("utf8")).toBe("pinned-ok");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
