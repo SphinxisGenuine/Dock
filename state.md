@@ -1,0 +1,97 @@
+# PARKING — Agent State & Ledger (`state.md`)
+
+> **STOP — READ THIS FILE FIRST** before touching any code.  
+> This is the single source of truth for project progress across chat sessions and agents.
+
+---
+
+## 1. Fresh-Agent Startup Protocol
+
+1. **Read this file (`state.md`)** completely to see what is `DONE`, `IN_PROGRESS`, and `READY`.
+2. **Pick one ticket** from the ledger below whose status is `TODO` and whose **all blockers are `DONE`**. Never mix backend and frontend in the same ticket.
+3. **Read the required files** listed in that ticket's entry inside [IMPLEMENTATION_PLAN.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/IMPLEMENTATION_PLAN.md) and the referenced sections of [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md).
+4. **Claim the ticket** by updating its row in Section 3 to `IN_PROGRESS` (and note your session/agent label) before editing code.
+5. **Respect deep module boundaries** (Section 4). Extend the designated deep module instead of spawning shallow helper files.
+6. **Verify thoroughly** against every acceptance criterion in the ticket (`npm run typecheck`, `npm test`, `npm run build`, plus any ticket-specific checks).
+7. **Update this ledger before finishing your turn:**
+   - Set the ticket status to `DONE` (or `BLOCKED` with exact reason if stuck).
+   - Update **Current Snapshot** (Section 2) so the next agent knows immediately what is newly unblocked.
+   - Append a concise entry to **Session Handoff Log** (Section 6) with files changed, verification results, and any gotchas/notes.
+
+---
+
+## 2. Current Snapshot
+
+- **Project phase:** Planning complete — ready to start implementation.
+- **Completed tickets:** `0 / 11`
+- **In progress:** `T-00` (`[SCAFFOLD]`) — Agent Session 1
+- **Next ready ticket(s):**
+  - `T-01` `[BACKEND]` (blocked on `T-00`)
+- **Known blockers / risks:** None yet.
+- **Key documents:**
+  - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
+  - [IMPLEMENTATION_PLAN.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/IMPLEMENTATION_PLAN.md) — Detailed vertical-slice tickets & acceptance criteria
+
+---
+
+## 3. Ticket Ledger
+
+Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
+
+| ID | Type | Title | Blockers | Status | Agent / Session | Verified | Spec Refs |
+|---|---|---|---|---|---|---|---|
+| `T-00` | `[SCAFFOLD]` | Project scaffolding, structure, `shared/canvas.ts`, harness | None | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 2, 3, 4, 7, 8 |
+| `T-01` | `[BACKEND]` | Workspace manager, recent folders & atomic `canvas.json` | `T-00` | `TODO` | — | — | `SPEC.md` §§ 3, 4, 7 |
+| `T-02` | `[BACKEND]` | Asset storage, HTTP Range streaming, WebP thumbs & PDF covers | `T-01` | `TODO` | — | — | `SPEC.md` §§ 3, 6, 7 |
+| `T-03` | `[BACKEND]` | SSRF-safe link preview & local thumbnail caching | `T-02` | `TODO` | — | — | `SPEC.md` §§ 5.2, 7 |
+| `T-04` | `[FRONTEND]` | App shell, API client, store, auto-save, theme & folder dialog | `T-01` | `TODO` | — | — | `SPEC.md` §§ 2, 3, 4, 5.5, 7 |
+| `T-05` | `[FRONTEND]` | Hybrid Canvas engine, pan/zoom, spatial index & Undo/Redo | `T-04` | `TODO` | — | — | `SPEC.md` §§ 2, 4, 5.3, 5.5, 6 |
+| `T-06` | `[FRONTEND]` | Drawing & writing: shapes, sketchy cache, pen, eraser, text, notes | `T-05` | `TODO` | — | — | `SPEC.md` §§ 4, 5.3, 6 |
+| `T-07` | `[FRONTEND]` | Universal paste/drop (images, files, text) & cached mip rendering | `T-02`, `T-05` | `TODO` | — | — | `SPEC.md` §§ 5.1, 6, 7 |
+| `T-08` | `[FRONTEND]` | Smart link cards (YouTube, Reddit, X, generic) & offline fallback | `T-03`, `T-07` | `TODO` | — | — | `SPEC.md` §§ 5.1, 5.2, 6, 7 |
+| `T-09` | `[FRONTEND]` | PDF cards, cover gen & book reader (tab + floating panel) | `T-02`, `T-05`, `T-07` | `TODO` | — | — | `SPEC.md` §§ 4, 5.1, 5.4, 6, 7 |
+| `T-10` | `[FRONTEND]` | `Ctrl+K` search palette, minimap & 1,000-item perf pass | `T-06`, `T-08`, `T-09` | `TODO` | — | — | `SPEC.md` §§ 5.5, 6, 10 |
+
+> **Parallelism note:** Once `T-01` is `DONE`, `T-02` (`[BACKEND]`) and `T-04` (`[FRONTEND]`) can run in parallel. Once `T-02` & `T-05` are `DONE`, `T-03`, `T-06`, and `T-07` can run in parallel. Once `T-03` & `T-07` are `DONE`, `T-08` and `T-09` can run in parallel.
+
+---
+
+## 4. Module Ownership & Interface Guardrails
+
+Do not duplicate these responsibilities or widen interfaces unnecessarily.
+
+| Layer | File | Core Responsibility |
+|---|---|---|
+| Shared | `shared/canvas.ts` | Single source of truth for schema types & API DTOs (zero runtime deps) |
+| Backend | `server/workspace.ts` | Config (`~/.parking/config.json`), recent folders, path validation, atomic `canvas.json` R/W |
+| Backend | `server/assets.ts` | Asset ID validation, uploads, Range streaming, `sharp` WebP thumbs, PDF cover storage, delete |
+| Backend | `server/linkPreview.ts` | Platform parsing + SSRF-safe metadata fetch + local caching via `assets.ts` |
+| Backend | `server/index.ts` | Thin Hono HTTP router + `--dir`/`--port` flags + `127.0.0.1` bind + static serving |
+| Frontend | `src/lib/api.ts` | Typed HTTP client for `/api/*` |
+| Frontend | `src/store/canvasStore.ts` | Document state, camera, selection, Undo/Redo, debounced auto-save, PDF reading state |
+| Frontend | `src/canvas/CanvasEngine.ts` | DPR `<canvas>` renderer, `rbush` index, `roughjs` cache, image mips, pointer/wheel/key FSM |
+| Frontend | `src/canvas/ingestion.ts` | Universal paste/drop handler, placement cascade, upload/preview wiring |
+| Frontend | `src/pdf/PdfReader.tsx` | `pdfjs-dist` local book reader (single/spread, cover offset, themes, text layer, TOC, persistence) |
+
+---
+
+## 5. Locked Architectural Decisions (Do Not Re-Litigate)
+
+- **Local-only browser app + tiny Node server** (Hono) bound strictly to `127.0.0.1`.
+- **Single infinite canvas per PC folder:** `canvas.json` + `assets/` + `assets/.cache/`. Folder switching via CLI `--dir` or in-app dialog with recent folders.
+- **Hybrid rendering:** HTML5 2D `<canvas>` + virtualized DOM overlay only for visible interactive elements.
+- **Visual style:** Clean Light/Dark toggle, subtle dot grid, optional Excalidraw-style sketchy stroke toggle.
+- **PDF reader:** Opens in an **in-app tab** by default with a one-click toggle to **pop out into a floating resizable panel** over the canvas. Bundled `pdfjs-dist` worker (zero CDN calls).
+- **Link cards:** Server fetches best-effort metadata & caches thumbnails locally; graceful offline fallback with URL-parsed YouTube/Reddit/X indicators. No heavy inline iframes on the canvas.
+- **Environment note:** User OS is Windows (PowerShell 5.1). Keep paths OS-agnostic using Node `path` helpers (`path.join`, `path.resolve`, `path.normalize`) and avoid POSIX-only shell assumptions in `package.json` scripts.
+
+---
+
+## 6. Session Handoff Log
+
+*(Append newest entry at the bottom after completing or pausing a ticket.)*
+
+### 2026-12-20 — Planning & Ledger Initialization
+- **Completed:** Created [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md), [IMPLEMENTATION_PLAN.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/IMPLEMENTATION_PLAN.md), and [state.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/state.md).
+- **Repo state:** Empty except `.git` and the 3 markdown docs above. No code or `package.json` yet.
+- **Next action for next agent:** Claim and implement `T-00` (`[SCAFFOLD]`).
