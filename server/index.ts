@@ -1,5 +1,7 @@
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { AssetStore, type ThumbnailSize } from "./assets";
 import { LinkPreviewService, type LinkPreviewDeps } from "./linkPreview";
@@ -183,6 +185,61 @@ export function createApp(options: CreateAppOptions = {}): {
     }
     const preview = await linkPreview.previewLink(body.url);
     return c.json(preview);
+  });
+
+  // Static production frontend serving (when dist/ exists)
+  const distDir = path.resolve(process.cwd(), "dist");
+  const mimeMap: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+  };
+  app.get("*", async (c) => {
+    const reqPath = c.req.path;
+    if (reqPath.startsWith("/api/")) {
+      return c.json({ error: "Not found" } satisfies ApiErrorResponse, 404);
+    }
+    const relPath = reqPath === "/" ? "index.html" : reqPath.replace(/^\/+/, "");
+    const resolved = path.resolve(distDir, relPath);
+    const rel = path.relative(distDir, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      return c.text("Forbidden", 403);
+    }
+    try {
+      const stat = await fs.stat(resolved);
+      if (stat.isFile()) {
+        const data = await fs.readFile(resolved);
+        const ext = path.extname(resolved).toLowerCase();
+        return new Response(new Uint8Array(data), {
+          status: 200,
+          headers: {
+            "Content-Type": mimeMap[ext] ?? "application/octet-stream",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+    } catch {
+      // Fall through to SPA index.html
+    }
+    try {
+      const indexHtml = await fs.readFile(path.join(distDir, "index.html"));
+      return new Response(new Uint8Array(indexHtml), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    } catch {
+      return c.text("Frontend not built yet. Run `npm run build` or `npm run dev`.", 404);
+    }
   });
 
   return { app, workspace, assets, linkPreview };

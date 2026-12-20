@@ -23,10 +23,10 @@
 
 ## 2. Current Snapshot
 
-- **Project phase:** Active implementation.
-- **Completed tickets:** `10 / 11`
-- **In progress:** `T-10` (`[FRONTEND]`) — Agent Session 1
-- **Next ready ticket(s):** None (final ticket in progress)
+- **Project phase:** v1 implementation complete (`T-00` through `T-10` done & committed).
+- **Completed tickets:** `11 / 11`
+- **In progress:** None
+- **Next ready ticket(s):** None — ready for manual browser QA / real-folder smoke testing or v2 planning.
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -50,7 +50,7 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-07` | `[FRONTEND]` | Universal paste/drop (images, files, text) & cached mip rendering | `T-02`, `T-05` | `DONE` | Agent Session 1 | `typecheck`, `test` (26/26), `build` | `SPEC.md` §§ 5.1, 6, 7 |
 | `T-08` | `[FRONTEND]` | Smart link cards (YouTube, Reddit, X, generic) & offline fallback | `T-03`, `T-07` | `DONE` | Agent Session 1 | `typecheck`, `test` (30/30), `build` | `SPEC.md` §§ 5.1, 5.2, 6, 7 |
 | `T-09` | `[FRONTEND]` | PDF cards, cover gen & book reader (tab + floating panel) | `T-02`, `T-05`, `T-07` | `DONE` | Agent Session 1 | `typecheck`, `test` (30/30), `build` | `SPEC.md` §§ 4, 5.1, 5.4, 6, 7 |
-| `T-10` | `[FRONTEND]` | `Ctrl+K` search palette, minimap & 1,000-item perf pass | `T-06`, `T-08`, `T-09` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 5.5, 6, 10 |
+| `T-10` | `[FRONTEND]` | `Ctrl+K` search palette, minimap & 1,000-item perf pass | `T-06`, `T-08`, `T-09` | `DONE` | Agent Session 1 | `typecheck`, `test` (31/31), `build`, live server probe | `SPEC.md` §§ 5.5, 6, 10 |
 
 > **Parallelism note:** Once `T-01` is `DONE`, `T-02` (`[BACKEND]`) and `T-04` (`[FRONTEND]`) can run in parallel. Once `T-02` & `T-05` are `DONE`, `T-03`, `T-06`, and `T-07` can run in parallel. Once `T-03` & `T-07` are `DONE`, `T-08` and `T-09` can run in parallel.
 
@@ -144,3 +144,8 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 - **Changes:** Added `src/vite-env.d.ts`, `src/pdf/pdfWorker.ts` (bundled `pdfjs-dist` worker, zero CDN), `src/pdf/pdfCover.ts`, `src/store/tabsStore.ts`, `src/components/PdfCardOverlay.tsx`, `src/pdf/PdfReader.tsx` (single/spread with cover offset, Light/Sepia/Dark themes, selectable text layer, collapsible TOC sidebar, keyboard nav, render cancellation, persisted reading state), `src/pdf/FloatingPdfPanel.tsx` (draggable, resizable, dock left/right/float/expand), registered PDF ingestion in `src/canvas/ingestion.ts`, and wired tab/floating host in `src/App.tsx`.
 - **Verification:** `npm run typecheck` (passed), `npm test` (30/30 passed), `npm run build` (`dist/` 8.27s incl. local `pdf.worker.min.mjs` + `dist-server/index.js` 21ms).
 - **Next ready ticket:** `T-10` `[FRONTEND]`.
+
+### 2026-12-20 — `T-10` `[FRONTEND]` Completed (All v1 Tickets Done)
+- **Changes:** Added `src/components/SearchPalette.tsx` (`Ctrl+K` jump-to-item palette across text, notes, links/platforms/subreddits/handles, PDFs, and files), `src/canvas/Minimap.tsx` (collapsible corner navigation minimap), `tests/perf.seed.ts` & `tests/perf.test.ts` (1,200-item mixed-canvas benchmark). Added production static `dist/` serving fallback in `server/index.ts` and optional `PARKING_CONFIG` env override in `server/workspace.ts`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (10/10 files, 31/31 tests passed; `perf.test.ts` 1,200-item sync + 60 viewport queries + search index completed in 31ms), `npm run build` (`dist/` 8.35s + `dist-server/index.js` 23ms), live server probe (`GET /` 200, `/api/health` `{ok:true}`, `/api/canvas` initialized `schemaVersion: 1`).
+- **Remaining manual QA note:** Open `http://127.0.0.1:4310` in a real browser (`npm start` or `npm start -- --dir "C:\path\to\folder"`) to visually inspect canvas drawing, real YouTube/Reddit/X network previews, PDF book spread/text selection, and Chrome DevTools frame timings on a synthetic 1,000+ item board.

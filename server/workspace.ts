@@ -47,6 +47,9 @@ export interface WorkspaceOptions {
 }
 
 function defaultConfigPath(): string {
+  if (process.env.PARKING_CONFIG) {
+    return path.resolve(process.env.PARKING_CONFIG);
+  }
   return path.join(os.homedir(), CONFIG_DIR_NAME, CONFIG_FILE_NAME);
 }
 

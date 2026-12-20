@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_PDF_READING_STATE } from "../shared/canvas";
 import { CanvasEngine } from "./canvas/CanvasEngine";
 import { CanvasViewport } from "./canvas/CanvasViewport";
+import { Minimap } from "./canvas/Minimap";
 import { FileCardOverlay } from "./components/FileCardOverlay";
 import { FolderDialog } from "./components/FolderDialog";
 import { LinkCardOverlay } from "./components/LinkCardOverlay";
 import { NoteCardOverlay } from "./components/NoteCardOverlay";
 import { PdfCardOverlay } from "./components/PdfCardOverlay";
+import { SearchPalette } from "./components/SearchPalette";
 import { TextEditorOverlay } from "./components/TextEditorOverlay";
 import { Toolbar } from "./components/Toolbar";
 import { TopBar } from "./components/TopBar";
@@ -31,6 +33,7 @@ export function App() {
   const toggleTheme = useCanvasStore((s) => s.toggleTheme);
   const flushSave = useCanvasStore((s) => s.flushSave);
   const updatePdfState = useCanvasStore((s) => s.updatePdfState);
+  const updatePreferences = useCanvasStore((s) => s.updatePreferences);
 
   const pdfTabs = useTabsStore((s) => s.pdfTabs);
   const activeTabId = useTabsStore((s) => s.activeTabId);
@@ -42,6 +45,9 @@ export function App() {
   const resetTabs = useTabsStore((s) => s.reset);
 
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [vpSize, setVpSize] = useState({ width: 1280, height: 720 });
+  const mainRef = useRef<HTMLElement | null>(null);
   const engine = useMemo(() => new CanvasEngine(), []);
 
   useEffect(() => {
@@ -51,6 +57,30 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        setVpSize({ width: rect.width, height: rect.height });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     engine.onActivateElement = (el) => {
@@ -85,6 +115,7 @@ export function App() {
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const activePdfTab = pdfTabs.find((t) => t.assetId === activeTabId) ?? null;
+  const showMinimap = canvasDoc?.preferences.showMinimap ?? true;
 
   return (
     <div className="app-shell">
@@ -96,14 +127,17 @@ export function App() {
         theme={theme}
         activeTabId={activeTabId}
         pdfTabs={pdfTabs.map((t) => ({ id: t.assetId, label: t.title }))}
+        showMinimap={showMinimap}
         onSelectTab={setActiveTab}
         onCloseTab={closePdfTab}
         onOpenFolderDialog={() => setFolderDialogOpen(true)}
+        onOpenSearch={() => setSearchOpen(true)}
+        onToggleMinimap={() => updatePreferences({ showMinimap: !showMinimap })}
         onToggleTheme={toggleTheme}
         onRetrySave={() => void flushSave()}
       />
 
-      <main className="app-main">
+      <main ref={mainRef} className="app-main">
         {loadState === "loading" && <div className="empty-state">Loading canvas…</div>}
         {loadState === "error" && (
           <div className="empty-state">
@@ -118,7 +152,6 @@ export function App() {
 
         {loadState === "ready" && (
           <>
-            {/* Keep Canvas mounted cleanly while hidden behind a PDF tab */}
             <div
               style={{
                 position: "absolute",
@@ -180,6 +213,14 @@ export function App() {
                 }}
               >
                 <Toolbar />
+                {showMinimap && canvasDoc && (
+                  <Minimap
+                    document={canvasDoc}
+                    theme={theme}
+                    viewportWidth={vpSize.width}
+                    viewportHeight={vpSize.height}
+                  />
+                )}
               </CanvasViewport>
             </div>
 
@@ -212,6 +253,16 @@ export function App() {
           </>
         )}
       </main>
+
+      <SearchPalette
+        open={searchOpen}
+        elements={canvasDoc?.elements ?? {}}
+        onClose={() => setSearchOpen(false)}
+        onSelect={(id) => {
+          setActiveTab("canvas");
+          engine.focusElement(id);
+        }}
+      />
 
       <FolderDialog
         open={folderDialogOpen}
