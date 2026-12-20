@@ -233,6 +233,64 @@ export function parseLinkUrl(rawUrl: string): ParsedUrlInfo {
     };
   }
 
+  // GitHub
+  if (host === "github.com" || host === "gist.github.com") {
+    const reserved = new Set([
+      "features",
+      "marketplace",
+      "explore",
+      "topics",
+      "trending",
+      "collections",
+      "sponsors",
+      "settings",
+      "notifications",
+      "login",
+      "signup",
+      "orgs",
+    ]);
+    const owner = pathParts[0] && !reserved.has(pathParts[0].toLowerCase()) ? pathParts[0] : undefined;
+    const repo = owner && pathParts[1] ? pathParts[1].replace(/\.git$/i, "") : undefined;
+    const section = pathParts[2]?.toLowerCase();
+    const num = pathParts[3];
+
+    if (owner && repo && (section === "issues" || section === "pull") && num) {
+      const kind = section === "issues" ? "issue" : "pr";
+      return {
+        normalizedUrl: parsed.href,
+        hostname: host,
+        platform: "github",
+        subtitle: `${owner}/${repo} #${num}`,
+        platformMeta: { owner, repo, kind, number: num },
+      };
+    }
+    if (owner && repo) {
+      return {
+        normalizedUrl: parsed.href,
+        hostname: host,
+        platform: "github",
+        subtitle: `${owner}/${repo}`,
+        platformMeta: { owner, repo, kind: "repo" },
+      };
+    }
+    if (owner) {
+      return {
+        normalizedUrl: parsed.href,
+        hostname: host,
+        platform: "github",
+        subtitle: `@${owner}`,
+        platformMeta: { owner, kind: "profile" },
+      };
+    }
+    return {
+      normalizedUrl: parsed.href,
+      hostname: host,
+      platform: "github",
+      subtitle: "GitHub",
+      platformMeta: { kind: "page" },
+    };
+  }
+
   return {
     normalizedUrl: parsed.href,
     hostname: host,
@@ -602,6 +660,52 @@ export class LinkPreviewService {
       metaStatus: "fallback",
     };
 
+    const postId = parsed.platformMeta?.postId;
+
+    // Try syndication JSON first so we can render tweet text + media thumbnail/avatar locally!
+    if (postId && /^\d+$/.test(postId)) {
+      try {
+        const synUrl = `https://cdn.syndication.twimg.com/tweet-result?id=${encodeURIComponent(postId)}&lang=en&token=a`;
+        const res = await this.safeFetchBytes(synUrl, "application/json", MAX_TEXT_BYTES);
+        if (res.ok) {
+          const data = JSON.parse(res.body.toString("utf8")) as {
+            text?: string;
+            user?: { name?: string; screen_name?: string; profile_image_url_https?: string };
+            mediaDetails?: Array<{ media_url_https?: string }>;
+            photos?: Array<{ url?: string }>;
+          };
+          const handle = data.user?.screen_name ?? parsed.platformMeta?.handle;
+          const authorName = data.user?.name?.trim();
+          const tweetText = data.text?.trim();
+          const mediaUrl =
+            data.mediaDetails?.[0]?.media_url_https ??
+            data.photos?.[0]?.url ??
+            undefined;
+          const avatarUrl = data.user?.profile_image_url_https;
+
+          const [thumbnailAssetId, faviconAssetId] = await Promise.all([
+            mediaUrl ? this.fetchAndCacheImage(mediaUrl, `x-${postId}.jpg`) : Promise.resolve(undefined),
+            avatarUrl ? this.fetchAndCacheImage(avatarUrl, `x-avatar-${handle ?? postId}.jpg`) : Promise.resolve(undefined),
+          ]);
+
+          if (tweetText || authorName || thumbnailAssetId) {
+            return {
+              ...base,
+              title: authorName ? `${authorName}${handle ? ` (@${handle})` : ""}` : base.subtitle,
+              subtitle: handle ? `@${handle}` : base.subtitle,
+              description: tweetText?.slice(0, 420),
+              thumbnailAssetId,
+              faviconAssetId,
+              platformMeta: { ...parsed.platformMeta, handle },
+              metaStatus: "ready",
+            };
+          }
+        }
+      } catch {
+        // Fall through to oEmbed fallback
+      }
+    }
+
     try {
       const oembedUrl = `https://publish.twitter.com/oembed?omit_script=true&url=${encodeURIComponent(parsed.normalizedUrl)}`;
       const res = await this.safeFetchBytes(oembedUrl, "application/json", MAX_TEXT_BYTES);
@@ -610,13 +714,16 @@ export class LinkPreviewService {
         author_name?: string;
         html?: string;
       };
-      const snippet = data.html
-        ? decodeHtmlEntities(data.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "))
+      // Prefer inner <p> tweet body text without trailing attribution line
+      const pMatch = data.html ? /<p[^>]*>([\s\S]*?)<\/p>/i.exec(data.html) : null;
+      const rawBody = pMatch?.[1] ?? data.html ?? "";
+      const snippet = rawBody
+        ? decodeHtmlEntities(rawBody.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " "))
         : undefined;
       return {
         ...base,
-        title: data.author_name ? `${data.author_name} on X` : undefined,
-        description: snippet?.slice(0, 280),
+        title: data.author_name ? `${data.author_name}${parsed.subtitle ? ` (${parsed.subtitle})` : ""}` : undefined,
+        description: snippet?.slice(0, 420),
         metaStatus: data.author_name || snippet ? "ready" : "fallback",
       };
     } catch {

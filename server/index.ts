@@ -91,11 +91,10 @@ export function createApp(options: CreateAppOptions = {}): {
 
     const reqPath = c.req.path;
     const method = c.req.method.toUpperCase();
-    const isMutatingApi =
+    if (
       reqPath.startsWith("/api/") &&
-      (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE");
-
-    if (isMutatingApi) {
+      (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE")
+    ) {
       const origin = c.req.header("origin");
       if (!isAllowedOriginHeader(origin)) {
         const body: ApiErrorResponse = { error: "Cross-origin request blocked", code: "CSRF_BLOCKED" };
@@ -266,6 +265,31 @@ export function createApp(options: CreateAppOptions = {}): {
     }
     const result = await assets.saveCover(id, data);
     return c.json(result, 201);
+  });
+
+  app.put("/api/assets/:id", async (c) => {
+    if (exceedsContentLength(c.req.header("content-length"), 10 * 1024 * 1024)) {
+      return c.json({ error: "Text asset payload too large", code: "PAYLOAD_TOO_LARGE" } satisfies ApiErrorResponse, 413);
+    }
+    const id = c.req.param("id");
+    const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+    let content: string;
+    if (contentType.startsWith("application/json")) {
+      const body = (await c.req.json()) as { content?: unknown };
+      if (typeof body.content !== "string") {
+        return c.json({ error: "Missing string 'content' field", code: "INVALID_CONTENT" } satisfies ApiErrorResponse, 400);
+      }
+      content = body.content;
+    } else if (contentType.startsWith("text/")) {
+      content = await c.req.text();
+    } else {
+      return c.json({ error: "Content-Type must be application/json or text/*", code: "INVALID_CONTENT_TYPE" } satisfies ApiErrorResponse, 415);
+    }
+    if (Buffer.byteLength(content, "utf8") > 10 * 1024 * 1024) {
+      return c.json({ error: "Text asset payload too large", code: "PAYLOAD_TOO_LARGE" } satisfies ApiErrorResponse, 413);
+    }
+    const meta = await assets.updateTextAsset(id, content);
+    return c.json(meta);
   });
 
   app.delete("/api/assets/:id", async (c) => {

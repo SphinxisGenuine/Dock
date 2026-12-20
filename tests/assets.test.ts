@@ -167,4 +167,30 @@ describe("AssetStore & /api/assets/*", () => {
     expect(getRes.headers.get("content-security-policy")).toContain("sandbox");
     expect(getRes.headers.get("content-disposition")).toContain("attachment");
   });
+
+  it("updates markdown/README assets in place via PUT /api/assets/:id with no-cache", async () => {
+    const root = await makeTempDir("parking-md-");
+    const { app, workspace } = createApp({
+      configPath: path.join(root, "config.json"),
+      defaultDir: path.join(root, "Board"),
+    });
+    await workspace.initWorkspace();
+
+    const initial = Buffer.from("# Hello\n\nFirst draft.");
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array(initial)], "README.md", { type: "text/markdown" }));
+    const meta = (await (await app.request("/api/assets", { method: "POST", body: form })).json()) as AssetMeta;
+
+    const putRes = await app.request(`/api/assets/${meta.id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "# Updated\n\nSaved!" }),
+    });
+    expect(putRes.status).toBe(200);
+
+    const getRes = await app.request(`/api/assets/${meta.id}`);
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get("cache-control")).toBe("no-cache");
+    expect(await getRes.text()).toBe("# Updated\n\nSaved!");
+  });
 });

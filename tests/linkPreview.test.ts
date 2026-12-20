@@ -62,6 +62,16 @@ describe("parseLinkUrl & SSRF checks", () => {
     const gen = parseLinkUrl("https://example.com/article");
     expect(gen.platform).toBe("generic");
     expect(gen.subtitle).toBe("example.com");
+
+    const ghRepo = parseLinkUrl("https://github.com/vitejs/vite");
+    expect(ghRepo.platform).toBe("github");
+    expect(ghRepo.subtitle).toBe("vitejs/vite");
+    expect(ghRepo.platformMeta).toMatchObject({ owner: "vitejs", repo: "vite", kind: "repo" });
+
+    const ghPr = parseLinkUrl("https://github.com/vitejs/vite/pull/1234");
+    expect(ghPr.platform).toBe("github");
+    expect(ghPr.subtitle).toBe("vitejs/vite #1234");
+    expect(ghPr.platformMeta).toMatchObject({ kind: "pr", number: "1234" });
   });
 
   it("blocks private, loopback, link-local, hex IPv4-mapped IPv6, NAT64, and 6to4 addresses", () => {

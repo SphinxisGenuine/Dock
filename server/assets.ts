@@ -32,6 +32,7 @@ const MIME_TO_EXT: Record<string, string> = {
   "application/pdf": ".pdf",
   "text/plain": ".txt",
   "text/markdown": ".md",
+  "text/x-markdown": ".md",
   "text/csv": ".csv",
   "application/json": ".json",
   "application/zip": ".zip",
@@ -50,6 +51,9 @@ const EXT_TO_MIME: Record<string, string> = {
   ".pdf": "application/pdf",
   ".txt": "text/plain; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
+  ".markdown": "text/markdown; charset=utf-8",
+  ".mdx": "text/markdown; charset=utf-8",
+  ".readme": "text/markdown; charset=utf-8",
   ".csv": "text/csv; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".zip": "application/zip",
@@ -273,11 +277,13 @@ export class AssetStore {
     const totalSize = stat.size;
     const mimeType = inferMimeType(ext);
     const isInlineSafe = INLINE_SAFE_EXTS.has(ext);
+    const isEditableText =
+      ext === ".md" || ext === ".markdown" || ext === ".mdx" || ext === ".txt" || ext === ".readme";
 
     const baseHeaders: Record<string, string> = {
       "Content-Type": mimeType,
       "Accept-Ranges": "bytes",
-      "Cache-Control": "private, max-age=31536000, immutable",
+      "Cache-Control": isEditableText ? "no-cache" : "private, max-age=31536000, immutable",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "sandbox; default-src 'none'",
       ...(isInlineSafe
@@ -367,6 +373,24 @@ export class AssetStore {
 
     await atomicWriteBinary(targetPath, webp);
     return { ok: true };
+  }
+
+  async updateTextAsset(id: string, text: string): Promise<AssetMeta> {
+    const { fileName, fullPath, ext } = await this.findAssetFile(id);
+    const editableExts = new Set([".md", ".markdown", ".mdx", ".txt", ".readme"]);
+    if (!editableExts.has(ext)) {
+      throw new WorkspaceError("Only text/markdown assets can be edited in place", 400, "NOT_EDITABLE");
+    }
+    const buf = Buffer.from(text, "utf8");
+    await atomicWriteBinary(fullPath, buf);
+    return {
+      id: assertValidAssetId(id),
+      fileName,
+      originalName: fileName,
+      mimeType: inferMimeType(ext),
+      sizeBytes: buf.byteLength,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async deleteAsset(id: string): Promise<{ deleted: true }> {

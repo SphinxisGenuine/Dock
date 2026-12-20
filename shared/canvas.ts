@@ -111,13 +111,17 @@ export interface NoteElement extends BaseElement {
   textColor: string;
 }
 
-export type LinkPlatform = "youtube" | "reddit" | "x" | "generic";
+export type LinkPlatform = "youtube" | "reddit" | "x" | "github" | "generic";
 
 export interface LinkPlatformMeta {
   videoId?: string;
   subreddit?: string;
   handle?: string;
   postId?: string;
+  owner?: string;
+  repo?: string;
+  kind?: "repo" | "issue" | "pr" | "profile" | "page";
+  number?: string;
 }
 
 export interface LinkElement extends BaseElement {
