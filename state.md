@@ -17,16 +17,17 @@
    - Set the ticket status to `DONE` (or `BLOCKED` with exact reason if stuck).
    - Update **Current Snapshot** (Section 2) so the next agent knows immediately what is newly unblocked.
    - Append a concise entry to **Session Handoff Log** (Section 6) with files changed, verification results, and any gotchas/notes.
+8. **Commit after every completed ticket:** Stage all ticket changes (including the `state.md` update) and create a short, clear git commit (e.g. `feat(T-01): add workspace manager and atomic canvas saves`).
 
 ---
 
 ## 2. Current Snapshot
 
-- **Project phase:** Planning complete — ready to start implementation.
-- **Completed tickets:** `0 / 11`
-- **In progress:** `T-00` (`[SCAFFOLD]`) — Agent Session 1
+- **Project phase:** Active implementation.
+- **Completed tickets:** `1 / 11`
+- **In progress:** None
 - **Next ready ticket(s):**
-  - `T-01` `[BACKEND]` (blocked on `T-00`)
+  - `T-01` `[BACKEND]` — Workspace manager, recent folders & atomic `canvas.json` persistence
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -40,7 +41,7 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 
 | ID | Type | Title | Blockers | Status | Agent / Session | Verified | Spec Refs |
 |---|---|---|---|---|---|---|---|
-| `T-00` | `[SCAFFOLD]` | Project scaffolding, structure, `shared/canvas.ts`, harness | None | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 2, 3, 4, 7, 8 |
+| `T-00` | `[SCAFFOLD]` | Project scaffolding, structure, `shared/canvas.ts`, harness | None | `DONE` | Agent Session 1 | `typecheck`, `test` (1/1), `build`, `/api/health` | `SPEC.md` §§ 2, 3, 4, 7, 8 |
 | `T-01` | `[BACKEND]` | Workspace manager, recent folders & atomic `canvas.json` | `T-00` | `TODO` | — | — | `SPEC.md` §§ 3, 4, 7 |
 | `T-02` | `[BACKEND]` | Asset storage, HTTP Range streaming, WebP thumbs & PDF covers | `T-01` | `TODO` | — | — | `SPEC.md` §§ 3, 6, 7 |
 | `T-03` | `[BACKEND]` | SSRF-safe link preview & local thumbnail caching | `T-02` | `TODO` | — | — | `SPEC.md` §§ 5.2, 7 |
@@ -93,5 +94,10 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 
 ### 2026-12-20 — Planning & Ledger Initialization
 - **Completed:** Created [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md), [IMPLEMENTATION_PLAN.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/IMPLEMENTATION_PLAN.md), and [state.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/state.md).
-- **Repo state:** Empty except `.git` and the 3 markdown docs above. No code or `package.json` yet.
-- **Next action for next agent:** Claim and implement `T-00` (`[SCAFFOLD]`).
+- **Repo state:** Empty except `.git` and the 3 markdown docs above (committed in `764a0e6`).
+
+### 2026-12-20 — `T-00` `[SCAFFOLD]` Completed
+- **Changes:** Added `package.json`, `tsconfig.json`, `tsconfig.server.json`, `vite.config.ts`, `index.html`, `.gitignore`, `README.md`, `shared/canvas.ts`, `server/index.ts`, `src/main.tsx`, `src/App.tsx`, `tests/smoke.test.ts`. Installed all dependencies (`package-lock.json`). Added per-ticket git commit rule to `state.md` and `IMPLEMENTATION_PLAN.md`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (1/1 passed), `npm run build` (`dist/` 610ms + `dist-server/index.js` 12ms), `GET http://127.0.0.1:4310/api/health` → `{"ok":true}`.
+- **Notes:** Node `v22.18.0`, npm `10.9.3`. Server builds with `esbuild` (`--packages=external`) so extensionless TS imports work cleanly in both `server/` and `shared/`.
+- **Next ready ticket:** `T-01` `[BACKEND]`.

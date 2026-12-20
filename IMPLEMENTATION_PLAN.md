@@ -12,6 +12,7 @@
 3. **Fresh-agent safe:** Each ticket lists exact blockers, spec sections to read, scope boundaries, files to own, and verifiable acceptance criteria.
 4. **Few, deep modules with small interfaces:** Prefer deep cohesive modules (listed in Section 2) over scattering shallow helper files. Keep public interfaces tiny and well-typed.
 5. **Respect blockers & update the ledger:** Only pick a ticket whose blockers are `DONE` in `state.md`. Mark it `IN_PROGRESS` before editing and `DONE` (with verification output + commit/notes) when finished.
+6. **Commit per ticket:** After verifying a ticket and updating `state.md`, create a short, clear git commit before moving to the next ticket.
 
 ---
 
