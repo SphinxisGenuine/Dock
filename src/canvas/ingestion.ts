@@ -3,11 +3,13 @@ import type {
   ImageElement,
   LinkElement,
   NoteElement,
+  PdfElement,
   TextElement,
 } from "../../shared/canvas";
 import { api } from "../lib/api";
 import type { Point } from "../lib/geometry";
 import { parseUrl } from "../lib/urlParser";
+import { extractPdfCover, uploadPdfCover } from "../pdf/pdfCover";
 import { useCanvasStore } from "../store/canvasStore";
 
 export type UrlDropHandler = (
@@ -332,6 +334,53 @@ export function ingestUrls(
 
 // Register default URL handler immediately
 registerUrlDropHandler(ingestUrls);
+
+export async function ingestPdfs(files: File[], worldPoint: Point): Promise<void> {
+  const store = useCanvasStore.getState();
+  const positions = computeCascadeOffsets(files.length, worldPoint, 240, 320, 28);
+
+  await Promise.all(
+    files.map(async (file, idx) => {
+      const pos = positions[idx] ?? worldPoint;
+      const now = new Date().toISOString();
+      try {
+        const [meta, info] = await Promise.all([
+          api.uploadAsset(file, file.name || "document.pdf"),
+          extractPdfCover(file),
+        ]);
+
+        const enrichedMeta = { ...meta, pageCount: info.pageCount };
+        store.applyOps({ type: "addAsset", asset: enrichedMeta }, { recordHistory: false });
+
+        if (info.coverBlob) {
+          await uploadPdfCover(meta.id, info.coverBlob);
+        }
+
+        const pdfEl: PdfElement = {
+          id: `pdf-${crypto.randomUUID().slice(0, 8)}`,
+          type: "pdf",
+          x: pos.x,
+          y: pos.y,
+          width: 230,
+          height: 316,
+          opacity: 1,
+          assetId: meta.id,
+          fileName: meta.originalName,
+          title: info.title,
+          pageCount: info.pageCount,
+          createdAt: now,
+          updatedAt: now,
+        };
+        store.applyOps({ type: "upsert", element: pdfEl });
+        if (files.length === 1) store.select([pdfEl.id]);
+      } catch (err) {
+        console.error("Failed to ingest PDF:", err);
+      }
+    })
+  );
+}
+
+registerPdfDropHandler(ingestPdfs);
 
 export function ingestPaste(e: ClipboardEvent, worldPoint: Point): boolean {
   const dt = e.clipboardData;

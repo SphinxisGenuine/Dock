@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
+import { DEFAULT_PDF_READING_STATE } from "../shared/canvas";
 import { CanvasEngine } from "./canvas/CanvasEngine";
 import { CanvasViewport } from "./canvas/CanvasViewport";
 import { FileCardOverlay } from "./components/FileCardOverlay";
 import { FolderDialog } from "./components/FolderDialog";
 import { LinkCardOverlay } from "./components/LinkCardOverlay";
 import { NoteCardOverlay } from "./components/NoteCardOverlay";
+import { PdfCardOverlay } from "./components/PdfCardOverlay";
 import { TextEditorOverlay } from "./components/TextEditorOverlay";
 import { Toolbar } from "./components/Toolbar";
 import { TopBar } from "./components/TopBar";
+import { FloatingPdfPanel } from "./pdf/FloatingPdfPanel";
+import { PdfReader } from "./pdf/PdfReader";
 import { useCanvasStore } from "./store/canvasStore";
+import { useTabsStore } from "./store/tabsStore";
 
 export function App() {
   const loadState = useCanvasStore((s) => s.loadState);
@@ -25,6 +30,16 @@ export function App() {
   const switchFolder = useCanvasStore((s) => s.switchFolder);
   const toggleTheme = useCanvasStore((s) => s.toggleTheme);
   const flushSave = useCanvasStore((s) => s.flushSave);
+  const updatePdfState = useCanvasStore((s) => s.updatePdfState);
+
+  const pdfTabs = useTabsStore((s) => s.pdfTabs);
+  const activeTabId = useTabsStore((s) => s.activeTabId);
+  const floatingPdf = useTabsStore((s) => s.floating);
+  const openPdf = useTabsStore((s) => s.openPdf);
+  const closePdfTab = useTabsStore((s) => s.closePdfTab);
+  const setActiveTab = useTabsStore((s) => s.setActiveTab);
+  const popOutToFloating = useTabsStore((s) => s.popOutToFloating);
+  const resetTabs = useTabsStore((s) => s.reset);
 
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
   const engine = useMemo(() => new CanvasEngine(), []);
@@ -36,6 +51,19 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    engine.onActivateElement = (el) => {
+      if (el.type === "pdf") {
+        openPdf(el.assetId, el.title || el.fileName.replace(/\.pdf$/i, ""));
+      } else if (el.type === "link") {
+        window.open(el.url, "_blank", "noopener,noreferrer");
+      }
+    };
+    return () => {
+      engine.onActivateElement = null;
+    };
+  }, [engine, openPdf]);
 
   useEffect(() => {
     const onBeforeUnload = () => void flushSave();
@@ -50,7 +78,13 @@ export function App() {
     };
   }, [flushSave]);
 
+  const handleSwitchFolder = async (nextPath: string) => {
+    await switchFolder(nextPath);
+    resetTabs();
+  };
+
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const activePdfTab = pdfTabs.find((t) => t.assetId === activeTabId) ?? null;
 
   return (
     <div className="app-shell">
@@ -60,10 +94,10 @@ export function App() {
         saveStatus={saveStatus}
         saveError={saveError}
         theme={theme}
-        activeTabId="canvas"
-        pdfTabs={[]}
-        onSelectTab={() => undefined}
-        onCloseTab={() => undefined}
+        activeTabId={activeTabId}
+        pdfTabs={pdfTabs.map((t) => ({ id: t.assetId, label: t.title }))}
+        onSelectTab={setActiveTab}
+        onCloseTab={closePdfTab}
         onOpenFolderDialog={() => setFolderDialogOpen(true)}
         onToggleTheme={toggleTheme}
         onRetrySave={() => void flushSave()}
@@ -81,51 +115,101 @@ export function App() {
             </button>
           </div>
         )}
+
         {loadState === "ready" && (
-          <CanvasViewport
-            engine={engine}
-            renderOverlay={(visibleIds) => {
-              if (!canvasDoc) return null;
-              return visibleIds.map((id) => {
-                const el = canvasDoc.elements[id];
-                if (!el) return null;
-                if (el.type === "note") {
-                  return (
-                    <NoteCardOverlay
-                      key={el.id}
-                      element={el}
-                      isEditing={editingId === el.id}
-                      isSelected={selectedSet.has(el.id)}
-                    />
-                  );
+          <>
+            {/* Keep Canvas mounted cleanly while hidden behind a PDF tab */}
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                display: activeTabId === "canvas" ? "block" : "none",
+              }}
+            >
+              <CanvasViewport
+                engine={engine}
+                renderOverlay={(visibleIds) => {
+                  if (!canvasDoc) return null;
+                  return visibleIds.map((id) => {
+                    const el = canvasDoc.elements[id];
+                    if (!el) return null;
+                    if (el.type === "note") {
+                      return (
+                        <NoteCardOverlay
+                          key={el.id}
+                          element={el}
+                          isEditing={editingId === el.id}
+                          isSelected={selectedSet.has(el.id)}
+                        />
+                      );
+                    }
+                    if (el.type === "text" && editingId === el.id) {
+                      return <TextEditorOverlay key={el.id} element={el} />;
+                    }
+                    if (el.type === "file") {
+                      return (
+                        <FileCardOverlay
+                          key={el.id}
+                          element={el}
+                          isSelected={selectedSet.has(el.id)}
+                        />
+                      );
+                    }
+                    if (el.type === "link") {
+                      return (
+                        <LinkCardOverlay
+                          key={el.id}
+                          element={el}
+                          isSelected={selectedSet.has(el.id)}
+                        />
+                      );
+                    }
+                    if (el.type === "pdf") {
+                      return (
+                        <PdfCardOverlay
+                          key={el.id}
+                          element={el}
+                          readingState={canvasDoc.pdfReadingState[el.assetId]}
+                          isSelected={selectedSet.has(el.id)}
+                          onOpen={openPdf}
+                        />
+                      );
+                    }
+                    return null;
+                  });
+                }}
+              >
+                <Toolbar />
+              </CanvasViewport>
+            </div>
+
+            {activePdfTab && (
+              <div style={{ position: "absolute", inset: 0, zIndex: 32 }}>
+                <PdfReader
+                  key={activePdfTab.assetId}
+                  assetId={activePdfTab.assetId}
+                  fileName={activePdfTab.title}
+                  initialState={
+                    canvasDoc?.pdfReadingState[activePdfTab.assetId] ?? DEFAULT_PDF_READING_STATE
+                  }
+                  mode="tab"
+                  onStateChange={(patch) => updatePdfState(activePdfTab.assetId, patch)}
+                  onToggleMode={() => popOutToFloating(activePdfTab.assetId, activePdfTab.title)}
+                  onClose={() => setActiveTab("canvas")}
+                />
+              </div>
+            )}
+
+            {floatingPdf && activeTabId === "canvas" && (
+              <FloatingPdfPanel
+                floating={floatingPdf}
+                initialState={
+                  canvasDoc?.pdfReadingState[floatingPdf.assetId] ?? DEFAULT_PDF_READING_STATE
                 }
-                if (el.type === "text" && editingId === el.id) {
-                  return <TextEditorOverlay key={el.id} element={el} />;
-                }
-                if (el.type === "file") {
-                  return (
-                    <FileCardOverlay
-                      key={el.id}
-                      element={el}
-                      isSelected={selectedSet.has(el.id)}
-                    />
-                  );
-                }
-                if (el.type === "link") {
-                  return (
-                    <LinkCardOverlay
-                      key={el.id}
-                      element={el}
-                      isSelected={selectedSet.has(el.id)}
-                    />
-                  );
-                }
-                return null;
-              });
-            }}
-          >
-            <Toolbar />
-          </CanvasViewport>
+                onStateChange={(patch) => updatePdfState(floatingPdf.assetId, patch)}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -133,7 +217,7 @@ export function App() {
         open={folderDialogOpen}
         activeFolderPath={folderPath}
         onClose={() => setFolderDialogOpen(false)}
-        onSwitchFolder={switchFolder}
+        onSwitchFolder={handleSwitchFolder}
       />
     </div>
   );

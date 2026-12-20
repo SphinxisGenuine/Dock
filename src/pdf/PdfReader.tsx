@@ -1,0 +1,778 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  ExternalLink,
+  ListTree,
+  Maximize2,
+  Minimize2,
+  PanelLeft,
+  PanelRight,
+  Square,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import type { PdfReadingState } from "../../shared/canvas";
+import { assetUrl } from "../lib/api";
+import { getPdfJs } from "./pdfWorker";
+
+interface OutlineItem {
+  title: string;
+  pageNumber: number | null;
+  children: OutlineItem[];
+}
+
+interface PdfReaderProps {
+  assetId: string;
+  fileName: string;
+  initialState: PdfReadingState;
+  mode: "tab" | "floating";
+  onStateChange: (patch: Partial<PdfReadingState>) => void;
+  onToggleMode: () => void;
+  onDock?: (dock: "left" | "right" | "float") => void;
+  onClose?: () => void;
+  dragHandleProps?: React.HTMLAttributes<HTMLDivElement>;
+}
+
+const THEME_STYLES: Record<
+  PdfReadingState["theme"],
+  { bg: string; surface: string; text: string; muted: string; border: string; pageFilter: string }
+> = {
+  light: {
+    bg: "#f2efe9",
+    surface: "#ffffff",
+    text: "#1c1917",
+    muted: "#78716c",
+    border: "rgba(28, 25, 23, 0.1)",
+    pageFilter: "none",
+  },
+  sepia: {
+    bg: "#e9dcc0",
+    surface: "#f5ebd6",
+    text: "#3b2f1e",
+    muted: "#7a6648",
+    border: "rgba(59, 47, 30, 0.14)",
+    pageFilter: "sepia(0.32) contrast(0.96) brightness(0.97)",
+  },
+  dark: {
+    bg: "#121316",
+    surface: "#1c1e24",
+    text: "#e7e9ee",
+    muted: "#8f96a3",
+    border: "rgba(255, 255, 255, 0.1)",
+    pageFilter: "invert(0.9) hue-rotate(180deg) brightness(0.94)",
+  },
+};
+
+function computeSpread(
+  page: number,
+  pageCount: number,
+  viewMode: "single" | "spread",
+  coverPageOffset: boolean
+): number[] {
+  const clamped = Math.max(1, Math.min(pageCount, page));
+  if (viewMode === "single" || pageCount === 1) return [clamped];
+  if (coverPageOffset) {
+    if (clamped === 1) return [1];
+    const left = clamped % 2 === 0 ? clamped : clamped - 1;
+    return left + 1 <= pageCount ? [left, left + 1] : [left];
+  }
+  const left = clamped % 2 === 1 ? clamped : clamped - 1;
+  return left + 1 <= pageCount ? [left, left + 1] : [left];
+}
+
+export function PdfReader({
+  assetId,
+  fileName,
+  initialState,
+  mode,
+  onStateChange,
+  onToggleMode,
+  onDock,
+  onClose,
+  dragHandleProps,
+}: PdfReaderProps) {
+  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [pageCount, setPageCount] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [outline, setOutline] = useState<OutlineItem[]>([]);
+
+  const [currentPage, setCurrentPage] = useState(initialState.lastPage);
+  const [pageInput, setPageInput] = useState(String(initialState.lastPage));
+  const [viewMode, setViewMode] = useState(initialState.viewMode);
+  const [coverOffset, setCoverOffset] = useState(initialState.coverPageOffset);
+  const [theme, setTheme] = useState(initialState.theme);
+  const [zoom, setZoom] = useState<number | "fit-width" | "fit-page">(initialState.zoom);
+  const [sidebarOpen, setSidebarOpen] = useState(initialState.sidebarOpen);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageSize, setStageSize] = useState({ width: 800, height: 600 });
+
+  const palette = THEME_STYLES[theme];
+
+  // Observe stage size for fit-page / fit-width scaling
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        setStageSize({ width: rect.width, height: rect.height });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Load PDF document via local HTTP Range streaming
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    setPdf(null);
+    setOutline([]);
+
+    const pdfjs = getPdfJs();
+    const loadingTask = pdfjs.getDocument({
+      url: assetUrl(assetId),
+      rangeChunkSize: 65536,
+    });
+
+    loadingTask.promise
+      .then(async (doc) => {
+        if (cancelled) {
+          await doc.destroy();
+          return;
+        }
+        setPdf(doc);
+        setPageCount(doc.numPages);
+        const clamped = Math.max(1, Math.min(doc.numPages, initialState.lastPage));
+        setCurrentPage(clamped);
+        setPageInput(String(clamped));
+
+        // Load TOC/outline if present
+        try {
+          const rawOutline = await doc.getOutline();
+          if (rawOutline && !cancelled) {
+            const resolveItems = async (items: typeof rawOutline): Promise<OutlineItem[]> => {
+              const out: OutlineItem[] = [];
+              for (const item of items) {
+                let pageNumber: number | null = null;
+                try {
+                  let dest = item.dest;
+                  if (typeof dest === "string") {
+                    dest = await doc.getDestination(dest);
+                  }
+                  if (Array.isArray(dest) && dest[0]) {
+                    const idx = await doc.getPageIndex(dest[0] as Parameters<PDFDocumentProxy["getPageIndex"]>[0]);
+                    pageNumber = idx + 1;
+                  }
+                } catch {
+                  pageNumber = null;
+                }
+                const children =
+                  item.items && item.items.length > 0 ? await resolveItems(item.items) : [];
+                out.push({ title: item.title, pageNumber, children });
+              }
+              return out;
+            };
+            const resolved = await resolveItems(rawOutline);
+            if (!cancelled) setOutline(resolved);
+          }
+        } catch {
+          // Non-fatal
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load PDF");
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      void loadingTask.destroy();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assetId]);
+
+  const spreadPages = useMemo(
+    () => (pageCount > 0 ? computeSpread(currentPage, pageCount, viewMode, coverOffset) : []),
+    [currentPage, pageCount, viewMode, coverOffset]
+  );
+
+  const goToPage = useCallback(
+    (target: number) => {
+      if (pageCount <= 0) return;
+      const clamped = Math.max(1, Math.min(pageCount, target));
+      setCurrentPage(clamped);
+      setPageInput(String(clamped));
+      onStateChange({ lastPage: clamped });
+    },
+    [pageCount, onStateChange]
+  );
+
+  const nextStep = useCallback(() => {
+    if (spreadPages.length === 0) return;
+    const lastVisible = spreadPages[spreadPages.length - 1]!;
+    goToPage(Math.min(pageCount, lastVisible + 1));
+  }, [spreadPages, pageCount, goToPage]);
+
+  const prevStep = useCallback(() => {
+    if (spreadPages.length === 0) return;
+    const firstVisible = spreadPages[0]!;
+    goToPage(Math.max(1, firstVisible - 1));
+  }, [spreadPages, goToPage]);
+
+  const adjustZoom = useCallback(
+    (delta: number) => {
+      const base = typeof zoom === "number" ? zoom : 1.0;
+      const next = Math.round(Math.min(3, Math.max(0.4, base + delta)) * 100) / 100;
+      setZoom(next);
+      onStateChange({ zoom: next });
+    },
+    [zoom, onStateChange]
+  );
+
+  // Keyboard navigation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const t = e.target;
+      if (t instanceof HTMLElement && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+
+      if (e.key === "ArrowRight" || e.key === "PageDown") {
+        e.preventDefault();
+        nextStep();
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        prevStep();
+      } else if (e.key === " ") {
+        e.preventDefault();
+        nextStep();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        goToPage(1);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        goToPage(pageCount);
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        adjustZoom(0.15);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        adjustZoom(-0.15);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setZoom("fit-page");
+        onStateChange({ zoom: "fit-page" });
+      } else if (e.key === "Escape" && onClose) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [nextStep, prevStep, goToPage, pageCount, adjustZoom, onClose, onStateChange]);
+
+  const progressPct = pageCount > 1 ? Math.round((currentPage / pageCount) * 100) : 100;
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        width: "100%",
+        height: "100%",
+        background: palette.bg,
+        color: palette.text,
+        overflow: "hidden",
+      }}
+    >
+      {/* Clean book header */}
+      <div
+        {...dragHandleProps}
+        style={{
+          height: 44,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          padding: "0 10px",
+          background: palette.surface,
+          borderBottom: `1px solid ${palette.border}`,
+          flexShrink: 0,
+          cursor: mode === "floating" ? "grab" : "default",
+          userSelect: "none",
+          ...dragHandleProps?.style,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+          <button
+            onClick={() => {
+              const next = !sidebarOpen;
+              setSidebarOpen(next);
+              onStateChange({ sidebarOpen: next });
+            }}
+            title="Table of contents"
+            style={readerBtnStyle(palette, sidebarOpen)}
+          >
+            <ListTree size={15} />
+          </button>
+
+          <BookOpen size={14} style={{ opacity: 0.7, flexShrink: 0 }} />
+          <span
+            style={{
+              fontSize: 12.5,
+              fontWeight: 600,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              maxWidth: mode === "floating" ? 150 : 280,
+            }}
+            title={fileName}
+          >
+            {fileName}
+          </span>
+        </div>
+
+        {/* Center paging & view controls */}
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button onClick={prevStep} disabled={currentPage <= 1} style={readerBtnStyle(palette, false)} title="Previous page">
+            <ChevronLeft size={15} />
+          </button>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const num = Number.parseInt(pageInput, 10);
+              if (Number.isFinite(num)) goToPage(num);
+            }}
+            style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}
+          >
+            <input
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value)}
+              onBlur={() => {
+                const num = Number.parseInt(pageInput, 10);
+                if (Number.isFinite(num)) goToPage(num);
+                else setPageInput(String(currentPage));
+              }}
+              style={{
+                width: 40,
+                height: 24,
+                textAlign: "center",
+                borderRadius: 6,
+                border: `1px solid ${palette.border}`,
+                background: "transparent",
+                color: palette.text,
+                fontSize: 12,
+              }}
+            />
+            <span style={{ color: palette.muted }}>/ {pageCount || "—"}</span>
+          </form>
+          <button onClick={nextStep} disabled={currentPage >= pageCount} style={readerBtnStyle(palette, false)} title="Next page">
+            <ChevronRight size={15} />
+          </button>
+
+          <span style={{ width: 1, height: 18, background: palette.border, margin: "0 4px" }} />
+
+          <button
+            onClick={() => {
+              const next = viewMode === "spread" ? "single" : "spread";
+              setViewMode(next);
+              onStateChange({ viewMode: next });
+            }}
+            style={readerBtnStyle(palette, viewMode === "spread")}
+            title={viewMode === "spread" ? "Switch to single page" : "Switch to two-page book spread"}
+          >
+            {viewMode === "spread" ? <Columns2 size={15} /> : <Square size={14} />}
+          </button>
+
+          {viewMode === "spread" && (
+            <button
+              onClick={() => {
+                const next = !coverOffset;
+                setCoverOffset(next);
+                onStateChange({ coverPageOffset: next });
+              }}
+              style={{ ...readerBtnStyle(palette, coverOffset), width: "auto", padding: "0 7px", fontSize: 11 }}
+              title="Display page 1 solo like a book cover"
+            >
+              Cover
+            </button>
+          )}
+
+          <button onClick={() => adjustZoom(-0.15)} style={readerBtnStyle(palette, false)} title="Zoom out (-)">
+            <ZoomOut size={14} />
+          </button>
+          <button
+            onClick={() => {
+              setZoom("fit-page");
+              onStateChange({ zoom: "fit-page" });
+            }}
+            style={{ ...readerBtnStyle(palette, zoom === "fit-page"), width: "auto", padding: "0 6px", fontSize: 11 }}
+            title="Fit page (0)"
+          >
+            {typeof zoom === "number" ? `${Math.round(zoom * 100)}%` : "Fit"}
+          </button>
+          <button onClick={() => adjustZoom(0.15)} style={readerBtnStyle(palette, false)} title="Zoom in (+)">
+            <ZoomIn size={14} />
+          </button>
+        </div>
+
+        {/* Right: theme + popout/dock + close */}
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          {(["light", "sepia", "dark"] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => {
+                setTheme(t);
+                onStateChange({ theme: t });
+              }}
+              title={`${t} reading theme`}
+              style={{
+                width: 18,
+                height: 18,
+                borderRadius: "50%",
+                border: theme === t ? "2px solid var(--accent)" : `1px solid ${palette.border}`,
+                background: t === "light" ? "#ffffff" : t === "sepia" ? "#e9dcc0" : "#1c1e24",
+                cursor: "pointer",
+                padding: 0,
+              }}
+            />
+          ))}
+
+          <span style={{ width: 1, height: 18, background: palette.border, margin: "0 4px" }} />
+
+          {mode === "floating" && onDock && (
+            <>
+              <button onClick={() => onDock("left")} style={readerBtnStyle(palette, false)} title="Dock left">
+                <PanelLeft size={14} />
+              </button>
+              <button onClick={() => onDock("right")} style={readerBtnStyle(palette, false)} title="Dock right">
+                <PanelRight size={14} />
+              </button>
+            </>
+          )}
+
+          <button
+            onClick={onToggleMode}
+            style={readerBtnStyle(palette, false)}
+            title={mode === "tab" ? "Pop out to floating panel over canvas" : "Expand to full tab"}
+          >
+            {mode === "tab" ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </button>
+
+          <a
+            href={assetUrl(assetId)}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open raw PDF"
+            style={{ ...readerBtnStyle(palette, false), textDecoration: "none" }}
+          >
+            <ExternalLink size={13} />
+          </a>
+
+          {onClose && (
+            <button onClick={onClose} style={readerBtnStyle(palette, false)} title="Close">
+              <X size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Subtle reading progress bar */}
+      <div style={{ height: 2, width: "100%", background: "transparent", flexShrink: 0 }}>
+        <div
+          style={{
+            height: "100%",
+            width: `${progressPct}%`,
+            background: "var(--accent)",
+            transition: "width 160ms ease",
+          }}
+        />
+      </div>
+
+      {/* Body: optional TOC sidebar + book spread stage */}
+      <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
+        {sidebarOpen && (
+          <aside
+            style={{
+              width: 240,
+              flexShrink: 0,
+              background: palette.surface,
+              borderRight: `1px solid ${palette.border}`,
+              overflowY: "auto",
+              padding: 12,
+              fontSize: 12.5,
+            }}
+          >
+            <div style={{ fontWeight: 700, fontSize: 11, color: palette.muted, marginBottom: 8 }}>
+              CONTENTS
+            </div>
+            {outline.length === 0 ? (
+              <div style={{ color: palette.muted, fontSize: 12 }}>No outline in this PDF.</div>
+            ) : (
+              <OutlineList items={outline} currentPage={currentPage} onJump={goToPage} palette={palette} />
+            )}
+          </aside>
+        )}
+
+        <div
+          ref={stageRef}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflow: "auto",
+            display: "flex",
+            alignItems: "flex-start",
+            justifyContent: "center",
+            padding: 24,
+            gap: 12,
+          }}
+        >
+          {error && (
+            <div style={{ color: "var(--danger)", padding: 24, fontSize: 13.5 }}>{error}</div>
+          )}
+          {!error && !pdf && (
+            <div style={{ color: palette.muted, padding: 24, fontSize: 13.5 }}>Opening book…</div>
+          )}
+          {pdf && spreadPages.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                justifyContent: "center",
+                gap: viewMode === "spread" && spreadPages.length === 2 ? 2 : 0,
+                boxShadow: "0 14px 40px rgba(0, 0, 0, 0.22)",
+                borderRadius: 6,
+                overflow: "hidden",
+                background: palette.surface,
+              }}
+            >
+              {spreadPages.map((pageNum) => (
+                <PdfPageCanvas
+                  key={`${assetId}-${pageNum}`}
+                  pdf={pdf}
+                  pageNumber={pageNum}
+                  zoom={zoom}
+                  stageWidth={stageSize.width - 48}
+                  stageHeight={stageSize.height - 48}
+                  pagesInSpread={spreadPages.length}
+                  pageFilter={palette.pageFilter}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OutlineList({
+  items,
+  currentPage,
+  onJump,
+  palette,
+  depth = 0,
+}: {
+  items: OutlineItem[];
+  currentPage: number;
+  onJump: (page: number) => void;
+  palette: (typeof THEME_STYLES)["light"];
+  depth?: number;
+}) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      {items.map((item, idx) => (
+        <div key={`${item.title}-${idx}`}>
+          <button
+            onClick={() => item.pageNumber && onJump(item.pageNumber)}
+            disabled={!item.pageNumber}
+            style={{
+              width: "100%",
+              textAlign: "left",
+              padding: `5px 8px 5px ${8 + depth * 12}px`,
+              borderRadius: 6,
+              border: "none",
+              background:
+                item.pageNumber === currentPage ? "rgba(37,99,235,0.12)" : "transparent",
+              color: item.pageNumber === currentPage ? "var(--accent)" : palette.text,
+              fontSize: 12.5,
+              cursor: item.pageNumber ? "pointer" : "default",
+              display: "flex",
+              justifyContent: "space-between",
+              gap: 6,
+            }}
+          >
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {item.title}
+            </span>
+            {item.pageNumber && (
+              <span style={{ color: palette.muted, fontSize: 11, flexShrink: 0 }}>
+                {item.pageNumber}
+              </span>
+            )}
+          </button>
+          {item.children.length > 0 && (
+            <OutlineList
+              items={item.children}
+              currentPage={currentPage}
+              onJump={onJump}
+              palette={palette}
+              depth={depth + 1}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PdfPageCanvas({
+  pdf,
+  pageNumber,
+  zoom,
+  stageWidth,
+  stageHeight,
+  pagesInSpread,
+  pageFilter,
+}: {
+  pdf: PDFDocumentProxy;
+  pageNumber: number;
+  zoom: number | "fit-width" | "fit-page";
+  stageWidth: number;
+  stageHeight: number;
+  pagesInSpread: number;
+  pageFilter: string;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+
+  useEffect(() => {
+    let cancelled = false;
+    let renderTask: RenderTask | null = null;
+    const pdfjs = getPdfJs();
+
+    pdf
+      .getPage(pageNumber)
+      .then(async (page) => {
+        if (cancelled) return;
+        const base = page.getViewport({ scale: 1 });
+        const availW = Math.max(120, stageWidth / pagesInSpread - 4);
+        const availH = Math.max(120, stageHeight);
+
+        let scale = 1;
+        if (zoom === "fit-page") {
+          scale = Math.min(availW / base.width, availH / base.height);
+        } else if (zoom === "fit-width") {
+          scale = availW / base.width;
+        } else {
+          scale = zoom;
+        }
+        scale = Math.max(0.3, Math.min(3.5, scale));
+
+        const viewport = page.getViewport({ scale });
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.style.width = `${viewport.width}px`;
+        canvas.style.height = `${viewport.height}px`;
+        setSize({ width: viewport.width, height: viewport.height });
+
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, viewport.width, viewport.height);
+
+        renderTask = page.render({ canvasContext: ctx, viewport });
+        await renderTask.promise;
+
+        // Render selectable text layer
+        if (!cancelled && textLayerRef.current) {
+          const container = textLayerRef.current;
+          container.innerHTML = "";
+          container.style.width = `${viewport.width}px`;
+          container.style.height = `${viewport.height}px`;
+          try {
+            const textContent = await page.getTextContent();
+            if (cancelled) return;
+            const textLayer = new pdfjs.TextLayer({
+              textContentSource: textContent,
+              container,
+              viewport,
+            });
+            await textLayer.render();
+          } catch {
+            // Text layer optional if PDF has exotic font encoding
+          }
+        }
+      })
+      .catch(() => {
+        // Cancelled render task or disposed page
+      });
+
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+    };
+  }, [pdf, pageNumber, zoom, stageWidth, stageHeight, pagesInSpread]);
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        width: size.width || undefined,
+        height: size.height || undefined,
+        background: "#ffffff",
+        flexShrink: 0,
+      }}
+    >
+      <canvas
+        ref={canvasRef}
+        style={{
+          display: "block",
+          filter: pageFilter,
+        }}
+      />
+      <div
+        ref={textLayerRef}
+        className="pdf-text-layer"
+        style={{
+          position: "absolute",
+          inset: 0,
+          overflow: "hidden",
+          opacity: 0.22,
+          lineHeight: 1,
+          userSelect: "text",
+        }}
+      />
+    </div>
+  );
+}
+
+function readerBtnStyle(
+  palette: (typeof THEME_STYLES)["light"],
+  active: boolean
+): React.CSSProperties {
+  return {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    border: "none",
+    background: active ? "rgba(37, 99, 235, 0.14)" : "transparent",
+    color: active ? "var(--accent)" : palette.text,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    cursor: "pointer",
+    padding: 0,
+  };
+}

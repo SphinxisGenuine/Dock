@@ -24,10 +24,9 @@
 ## 2. Current Snapshot
 
 - **Project phase:** Active implementation.
-- **Completed tickets:** `9 / 11`
-- **In progress:** `T-09` (`[FRONTEND]`) — Agent Session 1
-- **Next ready ticket(s):**
-  - `T-10` `[FRONTEND]` (blocked on `T-09`)
+- **Completed tickets:** `10 / 11`
+- **In progress:** `T-10` (`[FRONTEND]`) — Agent Session 1
+- **Next ready ticket(s):** None (final ticket in progress)
 - **Known blockers / risks:** None yet.
 - **Key documents:**
   - [SPEC.md](file:///C:/Users/Visuruthik/PROGRAMMING/PARKING/SPEC.md) — Product & technical specification
@@ -50,8 +49,8 @@ Status values: `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
 | `T-06` | `[FRONTEND]` | Drawing & writing: shapes, sketchy cache, pen, eraser, text, notes | `T-05` | `DONE` | Agent Session 1 | `typecheck`, `test` (23/23), `build` | `SPEC.md` §§ 4, 5.3, 6 |
 | `T-07` | `[FRONTEND]` | Universal paste/drop (images, files, text) & cached mip rendering | `T-02`, `T-05` | `DONE` | Agent Session 1 | `typecheck`, `test` (26/26), `build` | `SPEC.md` §§ 5.1, 6, 7 |
 | `T-08` | `[FRONTEND]` | Smart link cards (YouTube, Reddit, X, generic) & offline fallback | `T-03`, `T-07` | `DONE` | Agent Session 1 | `typecheck`, `test` (30/30), `build` | `SPEC.md` §§ 5.1, 5.2, 6, 7 |
-| `T-09` | `[FRONTEND]` | PDF cards, cover gen & book reader (tab + floating panel) | `T-02`, `T-05`, `T-07` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 4, 5.1, 5.4, 6, 7 |
-| `T-10` | `[FRONTEND]` | `Ctrl+K` search palette, minimap & 1,000-item perf pass | `T-06`, `T-08`, `T-09` | `TODO` | — | — | `SPEC.md` §§ 5.5, 6, 10 |
+| `T-09` | `[FRONTEND]` | PDF cards, cover gen & book reader (tab + floating panel) | `T-02`, `T-05`, `T-07` | `DONE` | Agent Session 1 | `typecheck`, `test` (30/30), `build` | `SPEC.md` §§ 4, 5.1, 5.4, 6, 7 |
+| `T-10` | `[FRONTEND]` | `Ctrl+K` search palette, minimap & 1,000-item perf pass | `T-06`, `T-08`, `T-09` | `IN_PROGRESS` | Agent Session 1 | — | `SPEC.md` §§ 5.5, 6, 10 |
 
 > **Parallelism note:** Once `T-01` is `DONE`, `T-02` (`[BACKEND]`) and `T-04` (`[FRONTEND]`) can run in parallel. Once `T-02` & `T-05` are `DONE`, `T-03`, `T-06`, and `T-07` can run in parallel. Once `T-03` & `T-07` are `DONE`, `T-08` and `T-09` can run in parallel.
 
@@ -140,3 +139,8 @@ Do not duplicate these responsibilities or widen interfaces unnecessarily.
 - **Changes:** Added `src/lib/urlParser.ts`, `src/components/PlatformIcons.tsx`, `src/components/LinkCardOverlay.tsx` (YouTube cached 16:9 thumbnail + badge, Reddit `r/subreddit` badge, X `@handle` badge, generic favicon/OG preview, offline retry & copy/open hover actions). Wired `ingestUrls` + `retryLinkPreview` into `src/canvas/ingestion.ts` and mounted overlay in `src/App.tsx`. Added `tests/urlParser.test.ts`.
 - **Verification:** `npm run typecheck` (passed), `npm test` (30/30 passed), `npm run build` (`dist/` 4.36s + `dist-server/index.js` 14ms).
 - **Next ready ticket:** `T-09` `[FRONTEND]`.
+
+### 2026-12-20 — `T-09` `[FRONTEND]` Completed
+- **Changes:** Added `src/vite-env.d.ts`, `src/pdf/pdfWorker.ts` (bundled `pdfjs-dist` worker, zero CDN), `src/pdf/pdfCover.ts`, `src/store/tabsStore.ts`, `src/components/PdfCardOverlay.tsx`, `src/pdf/PdfReader.tsx` (single/spread with cover offset, Light/Sepia/Dark themes, selectable text layer, collapsible TOC sidebar, keyboard nav, render cancellation, persisted reading state), `src/pdf/FloatingPdfPanel.tsx` (draggable, resizable, dock left/right/float/expand), registered PDF ingestion in `src/canvas/ingestion.ts`, and wired tab/floating host in `src/App.tsx`.
+- **Verification:** `npm run typecheck` (passed), `npm test` (30/30 passed), `npm run build` (`dist/` 8.27s incl. local `pdf.worker.min.mjs` + `dist-server/index.js` 21ms).
+- **Next ready ticket:** `T-10` `[FRONTEND]`.

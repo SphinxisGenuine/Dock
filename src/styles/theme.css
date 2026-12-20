@@ -421,3 +421,26 @@ textarea {
 .swatch-btn.active {
   box-shadow: 0 0 0 2px var(--bg-surface-solid), 0 0 0 3.5px var(--accent);
 }
+
+/* PDF selectable text layer */
+.pdf-text-layer span {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.pdf-text-layer ::selection {
+  background: rgba(37, 99, 235, 0.35);
+}
+
+@keyframes parking-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: parking-spin 0.9s linear infinite;
+}
