@@ -683,90 +683,135 @@ function PdfPageCanvas({
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const baseSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const renderedOnceRef = useRef(false);
   const [size, setSize] = useState({ width: 0, height: 0 });
 
   useEffect(() => {
     let cancelled = false;
     let renderTask: RenderTask | null = null;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let loadedPage: Awaited<ReturnType<PDFDocumentProxy["getPage"]>> | null = null;
     const pdfjs = getPdfJs();
 
-    pdf
-      .getPage(pageNumber)
-      .then(async (page) => {
+    const computeCssDimensions = (baseW: number, baseH: number) => {
+      const availW = Math.max(120, stageWidth / pagesInSpread - 4);
+      const availH = Math.max(120, stageHeight);
+      let scale = 1;
+      if (zoom === "fit-page") {
+        scale = Math.min(availW / baseW, availH / baseH);
+      } else if (zoom === "fit-width") {
+        scale = availW / baseW;
+      } else {
+        scale = zoom;
+      }
+      scale = Math.max(0.3, Math.min(4, scale));
+      return {
+        scale,
+        cssW: Math.floor(baseW * scale),
+        cssH: Math.floor(baseH * scale),
+      };
+    };
+
+    // Instant flicker-free CSS preview resize while crisp vector re-render prepares offscreen
+    if (baseSizeRef.current && renderedOnceRef.current) {
+      const { cssW, cssH } = computeCssDimensions(
+        baseSizeRef.current.width,
+        baseSizeRef.current.height
+      );
+      setSize({ width: cssW, height: cssH });
+      if (canvasRef.current) {
+        canvasRef.current.style.width = `${cssW}px`;
+        canvasRef.current.style.height = `${cssH}px`;
+      }
+    }
+
+    const performRender = async () => {
+      try {
+        const page = await pdf.getPage(pageNumber);
         if (cancelled) {
           page.cleanup();
           return;
         }
         loadedPage = page;
         const base = page.getViewport({ scale: 1 });
-        const availW = Math.max(120, stageWidth / pagesInSpread - 4);
-        const availH = Math.max(120, stageHeight);
+        baseSizeRef.current = { width: base.width, height: base.height };
 
-        let scale = 1;
-        if (zoom === "fit-page") {
-          scale = Math.min(availW / base.width, availH / base.height);
-        } else if (zoom === "fit-width") {
-          scale = availW / base.width;
-        } else {
-          scale = zoom;
-        }
-        scale = Math.max(0.3, Math.min(4, scale));
-
+        const { scale, cssW, cssH } = computeCssDimensions(base.width, base.height);
         const viewport = page.getViewport({ scale });
-        // Always oversample at least 2x (up to 3x, capped safely at 4096px edge) for razor-sharp text
-        // even on 100%/125% Windows displays; use pdf.js v4's official `transform` param.
+
+        // Oversample 2x-3x (capped safely at 4096px max edge) on an OFFSCREEN canvas
+        // so the visible canvas never clears or flashes white while zooming!
         const rawScale = Math.min(3, Math.max(window.devicePixelRatio || 1, 2));
         const maxDim = Math.max(viewport.width, viewport.height);
         const outputScale = maxDim * rawScale > 4096 ? Math.max(1, 4096 / maxDim) : rawScale;
 
-        const cssW = Math.floor(viewport.width);
-        const cssH = Math.floor(viewport.height);
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-
-        canvas.width = Math.floor(cssW * outputScale);
-        canvas.height = Math.floor(cssH * outputScale);
-        canvas.style.width = `${cssW}px`;
-        canvas.style.height = `${cssH}px`;
-        setSize({ width: cssW, height: cssH });
-
-        const ctx = canvas.getContext("2d", { alpha: false });
-        if (!ctx) return;
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const offscreen = document.createElement("canvas");
+        offscreen.width = Math.floor(cssW * outputScale);
+        offscreen.height = Math.floor(cssH * outputScale);
+        const octx = offscreen.getContext("2d", { alpha: false });
+        if (!octx) return;
+        octx.fillStyle = "#ffffff";
+        octx.fillRect(0, 0, offscreen.width, offscreen.height);
 
         const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
-        renderTask = page.render({ canvasContext: ctx, viewport, transform });
+        renderTask = page.render({ canvasContext: octx, viewport, transform });
         await renderTask.promise;
+        if (cancelled) return;
 
-        // Render selectable text layer aligned with exact scale factor
+        // Atomic single-frame swap into the visible canvas (zero flash/glitter!)
+        const canvas = canvasRef.current;
+        if (canvas) {
+          canvas.width = offscreen.width;
+          canvas.height = offscreen.height;
+          canvas.style.width = `${cssW}px`;
+          canvas.style.height = `${cssH}px`;
+          const ctx = canvas.getContext("2d", { alpha: false });
+          if (ctx) {
+            ctx.drawImage(offscreen, 0, 0);
+          }
+          renderedOnceRef.current = true;
+          setSize({ width: cssW, height: cssH });
+        }
+
+        // Build selectable text layer offscreen, then swap atomically
         if (!cancelled && textLayerRef.current) {
-          const container = textLayerRef.current;
-          container.innerHTML = "";
-          container.style.width = `${cssW}px`;
-          container.style.height = `${cssH}px`;
-          container.style.setProperty("--scale-factor", String(viewport.scale));
           try {
             const textContent = await page.getTextContent();
-            if (cancelled) return;
+            if (cancelled || !textLayerRef.current) return;
+            const scratch = document.createElement("div");
+            scratch.style.setProperty("--scale-factor", String(viewport.scale));
             const textLayer = new pdfjs.TextLayer({
               textContentSource: textContent,
-              container,
+              container: scratch,
               viewport,
             });
             await textLayer.render();
+            if (cancelled || !textLayerRef.current) return;
+            const container = textLayerRef.current;
+            container.style.width = `${cssW}px`;
+            container.style.height = `${cssH}px`;
+            container.style.setProperty("--scale-factor", String(viewport.scale));
+            container.replaceChildren(...Array.from(scratch.childNodes));
           } catch {
             // Text layer optional if PDF has exotic font encoding
           }
         }
-      })
-      .catch(() => {
+      } catch {
         // Cancelled render task or disposed page
-      });
+      }
+    };
+
+    // Debounce crisp re-render slightly during rapid wheel zooms; first paint runs immediately
+    if (renderedOnceRef.current) {
+      debounceTimer = setTimeout(() => void performRender(), 90);
+    } else {
+      void performRender();
+    }
 
     return () => {
       cancelled = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
       renderTask?.cancel();
       loadedPage?.cleanup();
     };
