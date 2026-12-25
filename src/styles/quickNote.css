@@ -1,13 +1,30 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
 .quick-note-shell {
-  --qn-bg: #131418;
-  --qn-surface: #181a20;
-  --qn-surface-hover: rgba(255, 255, 255, 0.07);
-  --qn-surface-active: rgba(255, 255, 255, 0.12);
-  --qn-border: rgba(255, 255, 255, 0.08);
-  --qn-border-strong: rgba(255, 255, 255, 0.15);
+  --qn-bg: rgba(18, 19, 24, 0.8);
+  --qn-surface: rgba(24, 26, 32, 0.72);
+  --qn-surface-hover: rgba(255, 255, 255, 0.08);
+  --qn-surface-active: rgba(255, 255, 255, 0.14);
+  --qn-border: rgba(255, 255, 255, 0.1);
+  --qn-border-strong: rgba(255, 255, 255, 0.18);
   --qn-text: #eceef2;
-  --qn-text-secondary: #9aa1ae;
-  --qn-text-muted: #666d7a;
+  --qn-text-secondary: #a2a9b6;
+  --qn-text-muted: #6f7785;
   --qn-accent: #60a5fa;
   --qn-success: #4ade80;
   --qn-danger: #f87171;
@@ -19,7 +36,7 @@
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  background: radial-gradient(circle at 50% 0%, #1b1d24 0%, var(--qn-bg) 52%);
+  background: linear-gradient(180deg, rgba(28, 30, 38, 0.72) 0%, var(--qn-bg) 100%);
   color: var(--qn-text);
   border: 1px solid var(--qn-border);
   font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

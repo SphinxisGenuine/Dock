@@ -193,7 +193,7 @@ pub fn run() {
                 .initialization_script(&init_script)
                 .build()?;
 
-            WebviewWindowBuilder::new(
+            let quick_win = WebviewWindowBuilder::new(
                 app,
                 "quick-note",
                 WebviewUrl::App("index.html?mode=quick-note".into()),
@@ -203,6 +203,7 @@ pub fn run() {
             .min_inner_size(400.0, 260.0)
             .resizable(true)
             .decorations(false)
+            .transparent(true)
             .shadow(true)
             .always_on_top(true)
             .skip_taskbar(true)
@@ -211,6 +212,11 @@ pub fn run() {
             .zoom_hotkeys_enabled(false)
             .initialization_script(&init_script)
             .build()?;
+
+            #[cfg(target_os = "windows")]
+            {
+                let _ = window_vibrancy::apply_mica(&quick_win, Some(true));
+            }
 
             Ok(())
         })
