@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useCanvasStore } from "../store/canvasStore";
 import { CanvasEngine } from "./CanvasEngine";
 import { ingestDrop, ingestPaste } from "./ingestion";
+import { HIGHLIGHT_DRAG_TYPE, readHighlightDragData } from "../pdf/excerpts";
 
 interface CanvasViewportProps {
   engine: CanvasEngine;
@@ -16,7 +17,7 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
   const overlayLayerRef = useRef<HTMLDivElement | null>(null);
   const zoomBtnRef = useRef<HTMLButtonElement | null>(null);
   const [visibleIds, setVisibleIds] = useState<string[]>([]);
-  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [isDraggingOver, setIsDraggingOver] = useState<false | "files" | "highlight">(false);
 
   const document = useCanvasStore((s) => s.document);
   const selectedIds = useCanvasStore((s) => s.selectedIds);
@@ -99,7 +100,9 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
       ref={containerRef}
       onDragOver={(e) => {
         e.preventDefault();
-        if (!isDraggingOver) setIsDraggingOver(true);
+        const kind = e.dataTransfer.types.includes(HIGHLIGHT_DRAG_TYPE) ? "highlight" : "files";
+        if (kind === "highlight") e.dataTransfer.dropEffect = "copy";
+        if (isDraggingOver !== kind) setIsDraggingOver(kind);
       }}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setIsDraggingOver(false);
@@ -111,7 +114,16 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
         const screenPt = rect
           ? { x: e.clientX - rect.left, y: e.clientY - rect.top }
           : { x: 0, y: 0 };
-        ingestDrop(e.nativeEvent, engine.screenToWorld(screenPt));
+        const worldPt = engine.screenToWorld(screenPt);
+        // Highlight dragged out of the PDF reader -> excerpt card at the drop point
+        const hl = readHighlightDragData(e.dataTransfer);
+        if (hl) {
+          const store = useCanvasStore.getState();
+          const highlight = store.document?.pdfHighlights?.[hl.assetId]?.find((h) => h.id === hl.highlightId);
+          if (highlight) store.addExcerptCard(highlight, hl.sourceTitle, { at: worldPt });
+          return;
+        }
+        ingestDrop(e.nativeEvent, worldPt);
       }}
       style={{
         position: "relative",
@@ -190,7 +202,9 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
             color: "var(--accent)",
           }}
         >
-          Drop links, images, PDFs, or files onto canvas
+          {isDraggingOver === "highlight"
+            ? "Drop to add the highlight as an excerpt card"
+            : "Drop links, images, PDFs, or files onto canvas"}
         </div>
       )}
 

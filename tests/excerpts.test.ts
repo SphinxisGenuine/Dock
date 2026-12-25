@@ -7,7 +7,15 @@ import {
   type PdfElement,
   type PdfHighlight,
 } from "../shared/canvas";
-import { computeExcerptPlacement, estimateExcerptSize, excerptCardCounts } from "../src/pdf/excerpts";
+import {
+  HIGHLIGHT_DRAG_TYPE,
+  computeExcerptPlacement,
+  estimateExcerptSize,
+  excerptCardCounts,
+  readHighlightDragData,
+  setHighlightDragData,
+} from "../src/pdf/excerpts";
+import type { ConnectorElement } from "../shared/canvas";
 import { useCanvasStore } from "../src/store/canvasStore";
 import { useTabsStore } from "../src/store/tabsStore";
 
@@ -147,5 +155,65 @@ describe("reader jump requests", () => {
     expect(useTabsStore.getState().consumeJump("other")).toBeNull();
     expect(useTabsStore.getState().consumeJump("book")).toEqual({ assetId: "book", page: 7, highlightId: "h1" });
     expect(useTabsStore.getState().pendingJump).toBeNull();
+  });
+});
+
+describe("phase 3: sync, arrows, drag payload", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useCanvasStore.setState({
+      loadState: "ready",
+      document: createEmptyCanvas("b"),
+      camera: { x: 0, y: 0, zoom: 1 },
+      selectedIds: [],
+      past: [],
+      future: [],
+      excerptArrows: false,
+    });
+  });
+
+  it("recolouring or noting a highlight updates its cards without adding undo steps", () => {
+    const store = useCanvasStore.getState();
+    const h = highlight("h1");
+    store.addPdfHighlight(h);
+    const id = store.addExcerptCard(h, "The Book")!;
+    const pastLen = useCanvasStore.getState().past.length;
+    useCanvasStore.getState().updatePdfHighlight("book", "h1", { color: "pink", note: "new note" });
+    const card = useCanvasStore.getState().document!.elements[id] as ExcerptElement;
+    expect(card.color).toBe("pink");
+    expect(card.note).toBe("new note");
+    expect(useCanvasStore.getState().past.length).toBe(pastLen);
+  });
+
+  it("adds a bound arrow to the book card when the preference is on (one undo step)", () => {
+    useCanvasStore.getState().applyOps({ type: "upsert", element: pdf });
+    useCanvasStore.setState({ excerptArrows: true });
+    const id = useCanvasStore.getState().addExcerptCard(highlight("h1"), "The Book")!;
+    const conns = Object.values(useCanvasStore.getState().document!.elements).filter(
+      (el): el is ConnectorElement => el.type === "connector"
+    );
+    expect(conns).toHaveLength(1);
+    expect(conns[0]!.startBinding).toEqual({ elementId: id, side: "left" });
+    expect(conns[0]!.endBinding).toEqual({ elementId: "pdf1", side: "right" });
+    useCanvasStore.getState().undo();
+    const after = Object.values(useCanvasStore.getState().document!.elements);
+    expect(after.some((el) => el.type === "connector" || el.type === "excerpt")).toBe(false);
+  });
+
+  it("round-trips the drag payload and ignores other drags", () => {
+    const data = new Map<string, string>();
+    const dt = {
+      setData: (k: string, v: string) => data.set(k, v),
+      getData: (k: string) => data.get(k) ?? "",
+      get types() {
+        return [...data.keys()];
+      },
+      effectAllowed: "all",
+    } as unknown as DataTransfer;
+    expect(readHighlightDragData(dt)).toBeNull();
+    setHighlightDragData(dt, { assetId: "book", highlightId: "h1", sourceTitle: "The Book" }, "quote");
+    expect(data.has(HIGHLIGHT_DRAG_TYPE)).toBe(true);
+    expect(data.get("text/plain")).toBe("quote");
+    expect(readHighlightDragData(dt)).toEqual({ assetId: "book", highlightId: "h1", sourceTitle: "The Book" });
   });
 });

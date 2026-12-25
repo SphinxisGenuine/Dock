@@ -19,7 +19,7 @@ import {
 import type { HighlightColor, PdfHighlight, PdfReadingState } from "../../shared/canvas";
 import { useCanvasStore } from "../store/canvasStore";
 import { useTabsStore } from "../store/tabsStore";
-import { excerptCardCounts } from "./excerpts";
+import { excerptCardCounts, setHighlightDragData } from "./excerpts";
 import {
   HighlightLayer,
   HighlightPopover,
@@ -540,6 +540,13 @@ export function PdfReader({
     return () => clearTimeout(t);
   }, [toast]);
 
+  const excerptArrows = useCanvasStore((s) => s.excerptArrows);
+  const setExcerptArrows = useCanvasStore((s) => s.setExcerptArrows);
+
+  const startHighlightDrag = (h: PdfHighlight, e: React.DragEvent) => {
+    setHighlightDragData(e.dataTransfer, { assetId, highlightId: h.id, sourceTitle: fileName }, h.text);
+  };
+
   const sendToCanvas = (h: PdfHighlight) => {
     if (addExcerptCard(h, fileName)) setToast("Added to canvas");
   };
@@ -808,6 +815,28 @@ export function PdfReader({
                 </button>
               ))}
             </div>
+            {sidebarTab === "highlights" && (
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 11,
+                  color: palette.muted,
+                  marginBottom: 8,
+                  cursor: "pointer",
+                }}
+                title="New excerpt cards get an arrow pointing to the book's card on the canvas"
+              >
+                <input
+                  type="checkbox"
+                  checked={excerptArrows}
+                  onChange={(e) => setExcerptArrows(e.target.checked)}
+                  style={{ margin: 0 }}
+                />
+                Link new cards to the book with an arrow
+              </label>
+            )}
             {sidebarTab === "highlights" ? (
               <HighlightsList
                 highlights={sortedHighlights}
@@ -815,6 +844,7 @@ export function PdfReader({
                 currentPage={currentPage}
                 cardCounts={cardCounts}
                 onJump={jumpToHighlight}
+                onDragStart={startHighlightDrag}
               />
             ) : outline.length === 0 ? (
               <div style={{ color: palette.muted, fontSize: 12 }}>No outline in this PDF.</div>
@@ -896,6 +926,12 @@ export function PdfReader({
           onSendToCanvas={() => {
             const h = createHighlight(lastColor);
             if (h) sendToCanvas(h);
+          }}
+          onDragToCanvasStart={(e) => {
+            // Dragging the button highlights the selection, then carries it to the canvas
+            const h = createHighlight(lastColor);
+            if (h) startHighlightDrag(h, e);
+            else e.preventDefault();
           }}
         />
       )}

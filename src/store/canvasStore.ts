@@ -8,12 +8,21 @@ import {
   type CanvasPreferences,
   type FrameElement,
   type PdfHighlight,
+  type ExcerptElement,
   type PdfReadingState,
 } from "../../shared/canvas";
 import { api } from "../lib/api";
 import { getElementBounds, unionBounds } from "../lib/geometry";
 import { FRAME_WRAP_PADDING, findContainingFrame, isFrame } from "../canvas/frames";
-import { buildExcerptElement, computeExcerptPlacement, estimateExcerptSize } from "../pdf/excerpts";
+import {
+  buildExcerptElement,
+  buildSourceArrow,
+  computeExcerptPlacement,
+  estimateExcerptSize,
+  findPdfCard,
+} from "../pdf/excerpts";
+
+const EXCERPT_ARROWS_KEY = "dock.excerptArrows";
 
 export type ToolId =
   | "select"
@@ -143,6 +152,9 @@ export interface CanvasStoreState {
   removePdfHighlight: (assetId: string, id: string) => void;
   /** Create an excerpt card for a highlight (next to its PDF card, or at `at`). Returns the card id. */
   addExcerptCard: (highlight: PdfHighlight, sourceTitle: string, opts?: { at?: { x: number; y: number } }) => string | null;
+  /** When on, new excerpt cards get an arrow to their book's card. */
+  excerptArrows: boolean;
+  setExcerptArrows: (on: boolean) => void;
   applyOps: (ops: CanvasOp | CanvasOp[], opts?: ApplyOpsOptions) => void;
   /** Wrap the current selection in a new frame; returns the frame id. */
   wrapSelectionInFrame: (title?: string) => string | null;
@@ -361,6 +373,36 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     if (!changed) return;
     set({ document: { ...doc, pdfHighlights: { ...doc.pdfHighlights, [assetId]: next } } });
     scheduleSave(get);
+    // Keep excerpt cards made from this highlight in step (colour + note)
+    if ("color" in patch || "note" in patch) {
+      const cardPatch: Partial<ExcerptElement> = {};
+      if (patch.color) cardPatch.color = patch.color;
+      if ("note" in patch) cardPatch.note = patch.note;
+      const ops: CanvasOp[] = [];
+      for (const el of Object.values(doc.elements)) {
+        if (el.type === "excerpt" && el.assetId === assetId && el.highlightId === id) {
+          ops.push({ type: "patch", id: el.id, patch: cardPatch });
+        }
+      }
+      if (ops.length > 0) get().applyOps(ops, { recordHistory: false });
+    }
+  },
+
+  excerptArrows: (() => {
+    try {
+      return typeof window !== "undefined" && window.localStorage.getItem(EXCERPT_ARROWS_KEY) === "1";
+    } catch {
+      return false;
+    }
+  })(),
+
+  setExcerptArrows(on) {
+    set({ excerptArrows: on });
+    try {
+      window.localStorage.setItem(EXCERPT_ARROWS_KEY, on ? "1" : "0");
+    } catch {
+      // ignore
+    }
   },
 
   addExcerptCard(highlight, sourceTitle, opts = {}) {
@@ -379,8 +421,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       position = computeExcerptPlacement(doc.elements, doc.zOrder, highlight.assetId, size, center);
     }
     const card = buildExcerptElement(highlight, sourceTitle, position, size);
-    // Goes through applyOps: undoable, saved, and auto-joins a frame it lands in
-    state.applyOps({ type: "upsert", element: card });
+    const ops: CanvasOp[] = [{ type: "upsert", element: card }];
+    const book = state.excerptArrows ? findPdfCard(doc.elements, doc.zOrder, highlight.assetId) : undefined;
+    if (book) ops.push({ type: "upsert", element: buildSourceArrow(card, book) });
+    // Goes through applyOps: one undo step, saved, and auto-joins a frame it lands in
+    state.applyOps(ops);
     set({ selectedIds: [card.id] });
     return card.id;
   },

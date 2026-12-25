@@ -1,4 +1,5 @@
-import type { CanvasElement, ExcerptElement, PdfHighlight } from "../../shared/canvas";
+import type { CanvasElement, ConnectorElement, ExcerptElement, PdfHighlight } from "../../shared/canvas";
+import { getAnchorPosition } from "../lib/geometry";
 
 export const EXCERPT_WIDTH = 300;
 const EXCERPT_GAP_X = 48;
@@ -22,14 +23,7 @@ export function computeExcerptPlacement(
   size: { width: number; height: number },
   fallbackCenter: { x: number; y: number }
 ): { x: number; y: number } {
-  let pdf: CanvasElement | undefined;
-  for (const id of zOrder) {
-    const el = elements[id];
-    if (el?.type === "pdf" && el.assetId === assetId) {
-      pdf = el;
-      break;
-    }
-  }
+  const pdf = findPdfCard(elements, zOrder, assetId);
   if (!pdf) {
     return { x: fallbackCenter.x - size.width / 2, y: fallbackCenter.y - size.height / 2 };
   }
@@ -96,4 +90,77 @@ export function excerptCardCounts(
   if (cardCountCache.size > 8) cardCountCache.clear();
   cardCountCache.set(assetId, entry);
   return entry;
+}
+
+/** Drag-and-drop MIME type for dragging a highlight from the reader onto the canvas. */
+export const HIGHLIGHT_DRAG_TYPE = "application/x-dock-highlight";
+
+export interface HighlightDragPayload {
+  assetId: string;
+  highlightId: string;
+  sourceTitle: string;
+}
+
+export function setHighlightDragData(dt: DataTransfer, payload: HighlightDragPayload, text: string) {
+  dt.setData(HIGHLIGHT_DRAG_TYPE, JSON.stringify(payload));
+  dt.setData("text/plain", text); // useful when dropped into other apps
+  dt.effectAllowed = "copy";
+}
+
+export function readHighlightDragData(dt: DataTransfer | null): HighlightDragPayload | null {
+  if (!dt || !Array.from(dt.types).includes(HIGHLIGHT_DRAG_TYPE)) return null;
+  try {
+    const p = JSON.parse(dt.getData(HIGHLIGHT_DRAG_TYPE)) as Partial<HighlightDragPayload>;
+    if (typeof p.assetId === "string" && typeof p.highlightId === "string") {
+      return { assetId: p.assetId, highlightId: p.highlightId, sourceTitle: String(p.sourceTitle ?? "") };
+    }
+  } catch {
+    // ignore malformed payloads
+  }
+  return null;
+}
+
+/** First PDF card on the canvas for an asset (z-order), if any. */
+export function findPdfCard(
+  elements: Record<string, CanvasElement>,
+  zOrder: readonly string[],
+  assetId: string
+): CanvasElement | undefined {
+  for (const id of zOrder) {
+    const el = elements[id];
+    if (el?.type === "pdf" && el.assetId === assetId) return el;
+  }
+  return undefined;
+}
+
+/** A thin bound arrow from an excerpt card to its book card (sides picked by relative position). */
+export function buildSourceArrow(excerpt: CanvasElement, book: CanvasElement): ConnectorElement {
+  const excerptRight = excerpt.x >= book.x + book.width / 2;
+  const startSide = excerptRight ? "left" : "right";
+  const endSide = excerptRight ? "right" : "left";
+  const start = getAnchorPosition(excerpt, startSide);
+  const end = getAnchorPosition(book, endSide);
+  const now = new Date().toISOString();
+  return {
+    id: `conn-${crypto.randomUUID().slice(0, 8)}`,
+    type: "connector",
+    connectorKind: "arrow",
+    x: start.x,
+    y: start.y,
+    width: end.x - start.x,
+    height: end.y - start.y,
+    points: [
+      [0, 0],
+      [end.x - start.x, end.y - start.y],
+    ],
+    startBinding: { elementId: excerpt.id, side: startSide },
+    endBinding: { elementId: book.id, side: endSide },
+    opacity: 0.55,
+    strokeColor: "#94a3b8",
+    strokeWidth: 1.5,
+    sketchy: false,
+    seed: Math.floor(Math.random() * 2 ** 31),
+    createdAt: now,
+    updatedAt: now,
+  };
 }
