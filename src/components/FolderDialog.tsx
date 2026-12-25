@@ -1,7 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { FolderOpen, X } from "lucide-react";
+import { FolderOpen, FolderSearch, X } from "lucide-react";
 import type { RecentFolderEntry } from "../../shared/canvas";
 import { api } from "../lib/api";
+
+function isTauriDesktop(): boolean {
+  return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+}
 
 interface FolderDialogProps {
   open: boolean;
@@ -73,6 +77,25 @@ export function FolderDialog({
     void openPath(pathInput);
   };
 
+  const handleNativeBrowse = async () => {
+    if (!isTauriDesktop() || busy) return;
+    try {
+      const { open: openDialog } = await import("@tauri-apps/plugin-dialog");
+      const selected = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Select PARKING Canvas Folder",
+        defaultPath: pathInput.trim() || activeFolderPath || undefined,
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        setPathInput(selected);
+        await openPath(selected);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open folder picker");
+    }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
@@ -107,6 +130,18 @@ export function FolderDialog({
             disabled={busy}
             autoFocus
           />
+          {isTauriDesktop() && (
+            <button
+              className="pill-btn"
+              type="button"
+              onClick={() => void handleNativeBrowse()}
+              disabled={busy}
+              title="Browse folder on PC"
+            >
+              <FolderSearch size={15} />
+              Browse
+            </button>
+          )}
           <button className="primary-btn" type="submit" disabled={busy}>
             {busy ? "Opening…" : "Open"}
           </button>

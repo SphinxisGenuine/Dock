@@ -20,8 +20,19 @@ export class ApiError extends Error {
   }
 }
 
+export function getApiBase(): string {
+  if (typeof window !== "undefined" && typeof window.__PARKING_API_BASE__ === "string") {
+    return window.__PARKING_API_BASE__.replace(/\/+$/, "");
+  }
+  return "";
+}
+
+function apiUrl(path: string): string {
+  return `${getApiBase()}${path}`;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     ...init,
     headers: {
       ...(init?.body && !(init.body instanceof FormData)
@@ -48,11 +59,11 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export function assetUrl(id: string): string {
-  return `/api/assets/${encodeURIComponent(id)}`;
+  return apiUrl(`/api/assets/${encodeURIComponent(id)}`);
 }
 
 export function thumbUrl(id: string, size: "sm" | "md" | "cover" = "sm"): string {
-  return `/api/assets/${encodeURIComponent(id)}/thumb?size=${size}`;
+  return apiUrl(`/api/assets/${encodeURIComponent(id)}/thumb?size=${size}`);
 }
 
 export const api = {

@@ -1,6 +1,8 @@
 node_modules/
 dist/
 dist-server/
+src-tauri/target/
+src-tauri/gen/
 *.tmp
 .cache/
 *.log
