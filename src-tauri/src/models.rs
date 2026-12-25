@@ -34,6 +34,10 @@ pub struct CanvasDocument {
     pub z_order: Vec<String>,
     pub assets: Map<String, Value>,
     pub pdf_reading_state: Map<String, Value>,
+    /// PDF reader highlights keyed by asset id. Defaulted so older canvas.json files still load,
+    /// and declared so saves never drop the field.
+    #[serde(default)]
+    pub pdf_highlights: Map<String, Value>,
 }
 
 pub fn create_empty_canvas(title: &str) -> CanvasDocument {
@@ -55,6 +59,7 @@ pub fn create_empty_canvas(title: &str) -> CanvasDocument {
         z_order: Vec::new(),
         assets: Map::new(),
         pdf_reading_state: Map::new(),
+        pdf_highlights: Map::new(),
     }
 }
 

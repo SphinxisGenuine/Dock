@@ -7,6 +7,7 @@ import {
   type CanvasElement,
   type CanvasPreferences,
   type FrameElement,
+  type PdfHighlight,
   type PdfReadingState,
 } from "../../shared/canvas";
 import { api } from "../lib/api";
@@ -136,6 +137,9 @@ export interface CanvasStoreState {
   setCamera: (camera: CameraState) => void;
   updatePreferences: (patch: Partial<CanvasPreferences>) => void;
   updatePdfState: (assetId: string, patch: Partial<PdfReadingState>) => void;
+  addPdfHighlight: (highlight: PdfHighlight) => void;
+  updatePdfHighlight: (assetId: string, id: string, patch: Partial<Omit<PdfHighlight, "id" | "assetId">>) => void;
+  removePdfHighlight: (assetId: string, id: string) => void;
   applyOps: (ops: CanvasOp | CanvasOp[], opts?: ApplyOpsOptions) => void;
   /** Wrap the current selection in a new frame; returns the frame id. */
   wrapSelectionInFrame: (title?: string) => string | null;
@@ -325,6 +329,44 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         },
       },
     });
+    scheduleSave(get);
+  },
+
+  addPdfHighlight(highlight: PdfHighlight) {
+    const doc = get().document;
+    if (!doc) return;
+    const all = doc.pdfHighlights ?? {};
+    set({
+      document: {
+        ...doc,
+        pdfHighlights: { ...all, [highlight.assetId]: [...(all[highlight.assetId] ?? []), highlight] },
+      },
+    });
+    scheduleSave(get);
+  },
+
+  updatePdfHighlight(assetId, id, patch) {
+    const doc = get().document;
+    const list = doc?.pdfHighlights?.[assetId];
+    if (!doc || !list) return;
+    let changed = false;
+    const next = list.map((h) => {
+      if (h.id !== id) return h;
+      changed = true;
+      return { ...h, ...patch, updatedAt: new Date().toISOString() };
+    });
+    if (!changed) return;
+    set({ document: { ...doc, pdfHighlights: { ...doc.pdfHighlights, [assetId]: next } } });
+    scheduleSave(get);
+  },
+
+  removePdfHighlight(assetId, id) {
+    const doc = get().document;
+    const list = doc?.pdfHighlights?.[assetId];
+    if (!doc || !list) return;
+    const next = list.filter((h) => h.id !== id);
+    if (next.length === list.length) return;
+    set({ document: { ...doc, pdfHighlights: { ...doc.pdfHighlights, [assetId]: next } } });
     scheduleSave(get);
   },
 

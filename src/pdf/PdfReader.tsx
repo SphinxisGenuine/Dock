@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from "pdfjs-dist";
 import {
   BookOpen,
@@ -16,7 +16,22 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { PdfReadingState } from "../../shared/canvas";
+import type { HighlightColor, PdfHighlight, PdfReadingState } from "../../shared/canvas";
+import { useCanvasStore } from "../store/canvasStore";
+import {
+  HighlightLayer,
+  HighlightPopover,
+  HighlightsList,
+  SelectionToolbar,
+  type PageHighlightBox,
+} from "./HighlightUI";
+import {
+  EMPTY_HIGHLIGHTS,
+  cleanExcerptText,
+  hitTestHighlight,
+  rangeToHighlightRects,
+  sortHighlights,
+} from "./highlights";
 import { assetUrl } from "../lib/api";
 import { getLoadedPdfJs, loadPdfJs } from "./pdfWorker";
 
@@ -111,6 +126,54 @@ export function PdfReader({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const outlineLoadedRef = useRef(false);
+
+  // ---- Highlights (pure overlay state; never touches page rendering) ----
+  const storedHighlights = useCanvasStore((s) => s.document?.pdfHighlights?.[assetId]);
+  const highlights = storedHighlights ?? EMPTY_HIGHLIGHTS;
+  const addPdfHighlight = useCanvasStore((s) => s.addPdfHighlight);
+  const updatePdfHighlight = useCanvasStore((s) => s.updatePdfHighlight);
+  const removePdfHighlight = useCanvasStore((s) => s.removePdfHighlight);
+  const [sidebarTab, setSidebarTab] = useState<"contents" | "highlights">("contents");
+  const [pendingSel, setPendingSel] = useState<{
+    text: string;
+    rects: PdfHighlight["rects"];
+    anchor: { x: number; y: number };
+  } | null>(null);
+  const [activeHl, setActiveHl] = useState<{ id: string; anchor: { x: number; y: number } } | null>(null);
+  const [flashId, setFlashId] = useState<string | null>(null);
+  const [lastColor, setLastColor] = useState<HighlightColor>(() => {
+    try {
+      const saved = window.localStorage.getItem("dock.highlightColor");
+      if (saved === "yellow" || saved === "green" || saved === "blue" || saved === "pink" || saved === "purple") {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return "yellow";
+  });
+  const pageElsRef = useRef(new Map<number, HTMLElement>());
+  const registerPage = useCallback((page: number, el: HTMLElement | null) => {
+    if (el) pageElsRef.current.set(page, el);
+    else pageElsRef.current.delete(page);
+  }, []);
+
+  const sortedHighlights = useMemo(() => sortHighlights(highlights), [highlights]);
+  // Per-page boxes, rebuilt only when highlights change (keeps HighlightLayer memo hits on zoom)
+  const boxesByPage = useMemo(() => {
+    const map = new Map<number, PageHighlightBox[]>();
+    for (const h of highlights) {
+      for (const r of h.rects) {
+        let list = map.get(r.page);
+        if (!list) {
+          list = [];
+          map.set(r.page, list);
+        }
+        list.push({ id: h.id, color: h.color, x: r.x, y: r.y, w: r.w, h: r.h });
+      }
+    }
+    return map;
+  }, [highlights]);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 800, height: 600 });
 
@@ -338,6 +401,123 @@ export function PdfReader({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mode, nextStep, prevStep, goToPage, pageCount, adjustZoom, onClose, onStateChange]);
+
+  // ---- Highlight handlers ----
+  useEffect(() => {
+    if (!flashId) return;
+    const t = setTimeout(() => setFlashId(null), 1700);
+    return () => clearTimeout(t);
+  }, [flashId]);
+
+  const jumpToHighlight = useCallback(
+    (h: PdfHighlight) => {
+      goToPage(h.page);
+      setFlashId(h.id);
+    },
+    [goToPage]
+  );
+
+  const rememberColor = (color: HighlightColor) => {
+    setLastColor(color);
+    try {
+      window.localStorage.setItem("dock.highlightColor", color);
+    } catch {
+      // ignore
+    }
+  };
+
+  const createHighlight = useCallback(
+    (color: HighlightColor): PdfHighlight | null => {
+      const sel = pendingSel;
+      if (!sel || sel.rects.length === 0) return null;
+      const now = new Date().toISOString();
+      const h: PdfHighlight = {
+        id: `hl-${crypto.randomUUID().slice(0, 8)}`,
+        assetId,
+        page: Math.min(...sel.rects.map((r) => r.page)),
+        rects: sel.rects,
+        text: sel.text,
+        color,
+        kind: "text",
+        createdAt: now,
+        updatedAt: now,
+      };
+      addPdfHighlight(h);
+      rememberColor(color);
+      window.getSelection()?.removeAllRanges();
+      setPendingSel(null);
+      return h;
+    },
+    [pendingSel, assetId, addPdfHighlight]
+  );
+
+  const readSelection = () => {
+    const sel = window.getSelection();
+    const stage = stageRef.current;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !stage) return null;
+    const range = sel.getRangeAt(0);
+    if (!stage.contains(range.commonAncestorContainer)) return null;
+    const text = cleanExcerptText(sel.toString());
+    if (!text) return null;
+    const rects = rangeToHighlightRects(range, pageElsRef.current);
+    if (rects.length === 0) return null;
+    const clientRects = range.getClientRects();
+    const end = clientRects[clientRects.length - 1] ?? range.getBoundingClientRect();
+    return { text, rects, anchor: { x: end.left + end.width / 2, y: end.bottom } };
+  };
+
+  const onStageMouseUp = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const cx = e.clientX;
+    const cy = e.clientY;
+    // Let the browser finalize the selection before reading it
+    requestAnimationFrame(() => {
+      const sel = readSelection();
+      if (sel) {
+        setActiveHl(null);
+        setPendingSel(sel);
+        return;
+      }
+      setPendingSel(null);
+      // Plain click: open the highlight under the cursor, if any
+      for (const [page, el] of pageElsRef.current) {
+        const r = el.getBoundingClientRect();
+        if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) continue;
+        const hit = hitTestHighlight(highlights, page, (cx - r.left) / r.width, (cy - r.top) / r.height);
+        setActiveHl(hit ? { id: hit.id, anchor: { x: cx, y: cy } } : null);
+        return;
+      }
+      setActiveHl(null);
+    });
+  };
+
+  // Hide the selection bar if the selection goes away (keyboard, click elsewhere); "H" highlights it
+  useEffect(() => {
+    if (!pendingSel) return;
+    const onSelChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) setPendingSel(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "h" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        createHighlight(lastColor);
+      }
+    };
+    document.addEventListener("selectionchange", onSelChange);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("selectionchange", onSelChange);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [pendingSel, createHighlight, lastColor]);
+
+  const copyText = (text: string) => {
+    void navigator.clipboard?.writeText(text).catch(() => undefined);
+  };
+
+  const activeHighlight = activeHl ? highlights.find((h) => h.id === activeHl.id) ?? null : null;
 
   const progressPct = pageCount > 1 ? Math.round((currentPage / pageCount) * 100) : 100;
 
@@ -574,10 +754,36 @@ export function PdfReader({
               fontSize: 12.5,
             }}
           >
-            <div style={{ fontWeight: 700, fontSize: 11, color: palette.muted, marginBottom: 8 }}>
-              CONTENTS
+            <div style={{ display: "flex", gap: 4, marginBottom: 10 }}>
+              {(["contents", "highlights"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  onClick={() => setSidebarTab(tab)}
+                  style={{
+                    flex: 1,
+                    height: 26,
+                    borderRadius: 7,
+                    border: "none",
+                    cursor: "pointer",
+                    fontSize: 11,
+                    fontWeight: 700,
+                    letterSpacing: "0.03em",
+                    background: sidebarTab === tab ? "rgba(37,99,235,0.12)" : "transparent",
+                    color: sidebarTab === tab ? "var(--accent)" : palette.muted,
+                  }}
+                >
+                  {tab === "contents" ? "CONTENTS" : `HIGHLIGHTS${highlights.length ? ` ${highlights.length}` : ""}`}
+                </button>
+              ))}
             </div>
-            {outline.length === 0 ? (
+            {sidebarTab === "highlights" ? (
+              <HighlightsList
+                highlights={sortedHighlights}
+                palette={palette}
+                currentPage={currentPage}
+                onJump={jumpToHighlight}
+              />
+            ) : outline.length === 0 ? (
               <div style={{ color: palette.muted, fontSize: 12 }}>No outline in this PDF.</div>
             ) : (
               <OutlineList items={outline} currentPage={currentPage} onJump={goToPage} palette={palette} />
@@ -587,6 +793,11 @@ export function PdfReader({
 
         <div
           ref={stageRef}
+          onMouseUp={onStageMouseUp}
+          onScroll={() => {
+            if (pendingSel) setPendingSel(null);
+            if (activeHl) setActiveHl(null);
+          }}
           style={{
             flex: 1,
             minWidth: 0,
@@ -631,15 +842,50 @@ export function PdfReader({
                   stageHeight={stageSize.height - 48}
                   pagesInSpread={spreadPages.length}
                   pageFilter={palette.pageFilter}
+                  boxes={boxesByPage.get(pageNum) ?? NO_BOXES}
+                  dark={theme === "dark"}
+                  flashId={flashId}
+                  onRegister={registerPage}
                 />
               ))}
             </div>
           )}
         </div>
       </div>
+
+      {pendingSel && (
+        <SelectionToolbar
+          anchor={pendingSel.anchor}
+          palette={palette}
+          lastColor={lastColor}
+          onHighlight={(c) => createHighlight(c)}
+          onCopy={() => copyText(pendingSel.text)}
+        />
+      )}
+      {activeHighlight && activeHl && (
+        <HighlightPopover
+          key={activeHighlight.id}
+          highlight={activeHighlight}
+          anchor={activeHl.anchor}
+          palette={palette}
+          onClose={() => setActiveHl(null)}
+          onRecolor={(c) => {
+            updatePdfHighlight(assetId, activeHighlight.id, { color: c });
+            rememberColor(c);
+          }}
+          onNote={(note) => updatePdfHighlight(assetId, activeHighlight.id, { note: note || undefined })}
+          onCopy={() => copyText(activeHighlight.text)}
+          onDelete={() => {
+            removePdfHighlight(assetId, activeHighlight.id);
+            setActiveHl(null);
+          }}
+        />
+      )}
     </div>
   );
 }
+
+const NO_BOXES: readonly PageHighlightBox[] = [];
 
 function OutlineList({
   items,
@@ -704,7 +950,7 @@ function OutlineList({
 /** Max backing-store pixels per page canvas (~48 MB RGBA). Keeps zoomed-in pages from allocating huge bitmaps. */
 const MAX_PAGE_CANVAS_PIXELS = 12_000_000;
 
-function PdfPageCanvas({
+const PdfPageCanvas = memo(function PdfPageCanvas({
   pdf,
   pageNumber,
   zoom,
@@ -712,6 +958,10 @@ function PdfPageCanvas({
   stageHeight,
   pagesInSpread,
   pageFilter,
+  boxes,
+  dark,
+  flashId,
+  onRegister,
 }: {
   pdf: PDFDocumentProxy;
   pageNumber: number;
@@ -720,6 +970,10 @@ function PdfPageCanvas({
   stageHeight: number;
   pagesInSpread: number;
   pageFilter: string;
+  boxes: readonly PageHighlightBox[];
+  dark: boolean;
+  flashId: string | null;
+  onRegister: (page: number, el: HTMLElement | null) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
@@ -885,8 +1139,15 @@ function PdfPageCanvas({
     };
   }, [pdf, pageNumber, zoom, stageWidth, stageHeight, pagesInSpread]);
 
+  const wrapperRef = useCallback(
+    (el: HTMLDivElement | null) => onRegister(pageNumber, el),
+    [onRegister, pageNumber]
+  );
+
   return (
     <div
+      ref={wrapperRef}
+      data-page={pageNumber}
       style={{
         position: "relative",
         width: size.width || undefined,
@@ -902,6 +1163,7 @@ function PdfPageCanvas({
           filter: pageFilter,
         }}
       />
+      <HighlightLayer boxes={boxes} dark={dark} flashId={flashId} />
       <div
         ref={textLayerRef}
         className="pdf-text-layer"
@@ -916,7 +1178,7 @@ function PdfPageCanvas({
       />
     </div>
   );
-}
+});
 
 function readerBtnStyle(
   palette: (typeof THEME_STYLES)["light"],

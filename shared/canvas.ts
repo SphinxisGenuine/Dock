@@ -13,6 +13,8 @@ export interface CanvasDocument {
   zOrder: string[]; // back-to-front element IDs
   assets: Record<string, AssetMeta>;
   pdfReadingState: Record<string, PdfReadingState>; // keyed by assetId
+  /** Highlights made in the PDF reader, keyed by assetId. Optional for older canvases. */
+  pdfHighlights?: Record<string, PdfHighlight[]>;
 }
 
 export interface CameraState {
@@ -208,6 +210,34 @@ export interface PdfReadingState {
   sidebarOpen: boolean;
 }
 
+export type HighlightColor = "yellow" | "green" | "blue" | "pink" | "purple";
+
+/** One highlighted box, as fractions (0..1) of the page size, top-left origin. Zoom/theme independent. */
+export interface PdfHighlightRect {
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PdfHighlight {
+  id: string;
+  assetId: string;
+  /** First page the highlight appears on (used for sorting and jumping). */
+  page: number;
+  rects: PdfHighlightRect[];
+  /** Cleaned excerpt text (empty for area snips). */
+  text: string;
+  color: HighlightColor;
+  note?: string;
+  /** "area" = rectangular snip of a figure/scanned page (stored as an image asset). */
+  kind?: "text" | "area";
+  imageAssetId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /* ---------------- API DTOs ---------------- */
 
 export interface HealthResponse {
@@ -305,5 +335,6 @@ export function createEmptyCanvas(title = "Untitled Canvas"): CanvasDocument {
     zOrder: [],
     assets: {},
     pdfReadingState: {},
+    pdfHighlights: {},
   };
 }

@@ -935,3 +935,61 @@ async fn quick_note_commit_validation_formatting_and_non_overlapping_placement()
         }
     }
 }
+
+#[tokio::test]
+async fn pdf_highlights_round_trip_and_legacy_docs_load() {
+    let (_tmp, board, router) = setup_app("Highlights").await;
+
+    // A canvas saved with highlights keeps them across a save + reload
+    let mut doc = create_empty_canvas("With highlights");
+    doc.pdf_highlights.insert(
+        "asset-1".to_string(),
+        json!([{
+            "id": "h1",
+            "assetId": "asset-1",
+            "page": 3,
+            "rects": [{ "page": 3, "x": 0.1, "y": 0.2, "w": 0.5, "h": 0.03 }],
+            "text": "A quoted passage",
+            "color": "yellow",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        }]),
+    );
+    let put_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/canvas")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&doc).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_res.status(), StatusCode::OK);
+
+    let res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/canvas").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let parsed: CanvasResponse = serde_json::from_slice(&body).unwrap();
+    let saved = parsed.document.pdf_highlights.get("asset-1").unwrap();
+    assert_eq!(saved[0]["text"], "A quoted passage");
+
+    // An older canvas.json without the field still loads (defaults to empty)
+    let mut legacy = serde_json::to_value(create_empty_canvas("Legacy")).unwrap();
+    legacy.as_object_mut().unwrap().remove("pdfHighlights");
+    std::fs::write(board.join("canvas.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let res = router
+        .clone()
+        .oneshot(Request::builder().uri("/api/canvas").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let parsed: CanvasResponse = serde_json::from_slice(&body).unwrap();
+    assert!(parsed.document.pdf_highlights.is_empty());
+}
