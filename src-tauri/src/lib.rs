@@ -306,6 +306,10 @@ pub fn run() {
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(800.0, 560.0)
                 .resizable(true)
+                // No native title bar: the tool-window caption only showed the title and a misaligned
+                // close button. The app's TopBar is the drag region; Alt+Q hides the window.
+                .decorations(false)
+                .shadow(true)
                 .skip_taskbar(true)
                 .center()
                 .visible(!start_hidden)

@@ -56,14 +56,14 @@ export function TopBar({
   onRetrySave,
 }: TopBarProps) {
   return (
-    <header className="topbar">
-      <div className="topbar-left">
-        <span className="brand-mark">
+    <header className="topbar" data-tauri-drag-region>
+      <div className="topbar-left" data-tauri-drag-region>
+        <span className="brand-mark" data-tauri-drag-region>
           <LayoutGrid size={15} />
           PARKING
         </span>
 
-        <div className="topbar-tabs" role="tablist">
+        <div className="topbar-tabs" role="tablist" data-tauri-drag-region>
           <button
             role="tab"
             aria-selected={activeTabId === "canvas"}
@@ -106,7 +106,7 @@ export function TopBar({
         </div>
       </div>
 
-      <div className="topbar-right">
+      <div className="topbar-right" data-tauri-drag-region>
         <button
           className="pill-btn"
           onClick={onOpenFolderDialog}
