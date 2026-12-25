@@ -1,8 +1,12 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
-import "./styles/theme.css";
-import { App } from "./App";
-import { QuickNoteWindow } from "./components/QuickNoteWindow";
+
+const LazyApp = lazy(() =>
+  import("./App").then((m) => ({ default: m.App }))
+);
+const LazyQuickNoteWindow = lazy(() =>
+  import("./components/QuickNoteWindow").then((m) => ({ default: m.QuickNoteWindow }))
+);
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {
@@ -15,6 +19,8 @@ const isQuickNote =
 
 createRoot(rootEl).render(
   <StrictMode>
-    {isQuickNote ? <QuickNoteWindow /> : <App />}
+    <Suspense fallback={null}>
+      {isQuickNote ? <LazyQuickNoteWindow /> : <LazyApp />}
+    </Suspense>
   </StrictMode>
 );
