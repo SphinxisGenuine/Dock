@@ -55,6 +55,28 @@ fn apply_tool_window_style(win: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "windows"))]
 fn apply_tool_window_style(_win: &tauri::WebviewWindow) {}
 
+/// wry ties WebView2's `IsPinchZoomEnabled` to `zoom_hotkeys_enabled` (default false). With pinch
+/// disabled, WebView2 swallows precision-touchpad pinch gestures and the page never receives the
+/// synthetic `ctrl+wheel` events the canvas uses to zoom. Re-enable pinch only (browser zoom
+/// hotkeys stay off); the canvas cancels `ctrl+wheel` so the page itself is never scaled.
+#[cfg(target_os = "windows")]
+fn enable_touchpad_pinch_events(win: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings5;
+    use windows::core::Interface;
+    let _ = win.with_webview(|webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(settings) = core.Settings() {
+                if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
+                    let _ = settings5.SetIsPinchZoomEnabled(true);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn enable_touchpad_pinch_events(_win: &tauri::WebviewWindow) {}
+
 fn show_and_focus_window(app: &tauri::AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         if label == "quick-note" {
@@ -291,6 +313,7 @@ pub fn run() {
                 .build()?;
 
             apply_tool_window_style(&main_win);
+            enable_touchpad_pinch_events(&main_win);
 
             let quick_win = WebviewWindowBuilder::new(
                 app,

@@ -336,14 +336,19 @@ export function hitTestConnectorHandle(
   return null;
 }
 
+/** Screen-px distance of connection anchor dots outside the element edge (clear of resize handles). */
+export const ANCHOR_OFFSET_PX = 24;
+/** Screen-px hit radius of connection anchor dots. */
+export const ANCHOR_HIT_RADIUS_PX = 8;
+
 export function hitTestAnchorPoint(
   worldPt: Point,
   el: CanvasElement,
   zoom: number
 ): AnchorPoint | null {
   if (!isConnectableElement(el)) return null;
-  const offsetOut = 14 / Math.max(0.25, zoom);
-  const radius = 10 / Math.max(0.25, zoom);
+  const offsetOut = ANCHOR_OFFSET_PX / Math.max(0.25, zoom);
+  const radius = ANCHOR_HIT_RADIUS_PX / Math.max(0.25, zoom);
   for (const a of getAnchorPoints(el)) {
     const px = a.side === "left" ? a.x - offsetOut : a.side === "right" ? a.x + offsetOut : a.x;
     const py = a.side === "top" ? a.y - offsetOut : a.side === "bottom" ? a.y + offsetOut : a.y;

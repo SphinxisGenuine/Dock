@@ -17,6 +17,7 @@ import {
   computeCurveOffsetFromPoint,
   findNearestAnchor,
   getAnchorPoints,
+  ANCHOR_OFFSET_PX,
   getConnectorGeometry,
   getElementBounds,
   getResizeHandles,
@@ -715,7 +716,7 @@ export class CanvasEngine {
     zoom: number,
     highlightSide: AnchorSide | null
   ): void {
-    const offsetOut = 14 / Math.max(0.25, zoom);
+    const offsetOut = ANCHOR_OFFSET_PX / Math.max(0.25, zoom);
     const baseR = 4.6 / Math.max(0.25, zoom);
     const lw = 1.4 / Math.max(0.25, zoom);
 
@@ -1633,7 +1634,13 @@ export class CanvasEngine {
   private handleWheel = (e: WheelEvent): void => {
     const snap = this.snapshot;
     if (!snap) return;
-    if (this.isScrollableChild(e.target)) return;
+    const isZoomGesture = e.ctrlKey || e.metaKey;
+    // Pinch/ctrl+wheel zooms the canvas even over scrollable cards; floating panels (PDF reader etc.) keep their own handling
+    if (isZoomGesture) {
+      if (e.target instanceof Element && e.target.closest("[data-floating-panel]")) return;
+    } else if (this.isScrollableChild(e.target)) {
+      return;
+    }
     e.preventDefault();
     const screenPt = this.localPoint(e);
     const cam = snap.camera;
