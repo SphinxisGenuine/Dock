@@ -9,19 +9,16 @@ import {
   type MouseEvent,
 } from "react";
 import {
-  Bold,
   Check,
-  Code,
+  ChevronDown,
+  Code2,
+  Copy,
   Eye,
   FileCode2,
-  Heading1,
-  Italic,
-  LayoutGrid,
   Link2,
   List,
   Plus,
   Quote,
-  RotateCcw,
   X,
 } from "lucide-react";
 import type { QuickNoteDraft } from "../../shared/canvas";
@@ -633,25 +630,25 @@ export function QuickNoteWindow() {
             onMouseDown={stopDragPropagation}
             onClick={() => void handleOpenMain()}
           >
-            <LayoutGrid size={15} />
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M3.2 3.2L10.2 7.5L3.2 11.8V3.2Z"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M10.2 12.2H13.3"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+              />
+            </svg>
           </button>
 
           <button
             type="button"
             className="qn-icon-btn"
-            title="New Note"
-            aria-label="New Note"
-            data-tauri-drag-region="false"
-            onMouseDown={stopDragPropagation}
-            onClick={() => void handleNewNote()}
-            disabled={isCommitting}
-          >
-            <Plus size={16} />
-          </button>
-
-          <button
-            type="button"
-            className="qn-icon-btn qn-icon-btn--danger"
             title="Discard Draft"
             aria-label="Discard Draft"
             data-tauri-drag-region="false"
@@ -659,7 +656,20 @@ export function QuickNoteWindow() {
             onClick={() => void handleDiscard()}
             disabled={!hasContent || isCommitting}
           >
-            <RotateCcw size={14} />
+            <Copy size={14} strokeWidth={1.6} />
+          </button>
+
+          <button
+            type="button"
+            className="qn-icon-btn"
+            title="Save & New Note"
+            aria-label="New Note"
+            data-tauri-drag-region="false"
+            onMouseDown={stopDragPropagation}
+            onClick={() => void handleNewNote()}
+            disabled={isCommitting}
+          >
+            <Plus size={16} strokeWidth={1.7} />
           </button>
         </div>
 
@@ -713,42 +723,38 @@ export function QuickNoteWindow() {
         {toolbarOpen ? (
           <>
             <div className="qn-footer-left">
-              <button
-                type="button"
-                className="qn-save-btn"
-                onClick={() => void handleSaveToBoard()}
-                disabled={!hasContent || isCommitting}
-                title="Save to board (Ctrl+S or Ctrl+Enter)"
-              >
-                <Check size={13} strokeWidth={2.4} />
-                <span>Save</span>
-              </button>
+              {hasContent && (
+                <button
+                  type="button"
+                  className="qn-save-btn"
+                  onClick={() => void handleSaveToBoard()}
+                  disabled={isCommitting}
+                  title="Save to board (Ctrl+S or Ctrl+Enter)"
+                >
+                  <Check size={13} strokeWidth={2.3} />
+                  <span>Save</span>
+                </button>
+              )}
             </div>
 
             <div className="qn-format-bar" role="toolbar" aria-label="Markdown formatting">
               <button
                 type="button"
-                className="qn-fmt-btn"
+                className="qn-fmt-btn qn-fmt-btn--wide"
                 title="Heading"
                 onClick={() => applyMarkdownAction("heading")}
               >
-                <Heading1 size={14} />
+                <span className="qn-fmt-glyph">H</span>
+                <ChevronDown size={11} className="qn-fmt-caret" />
               </button>
               <button
                 type="button"
-                className="qn-fmt-btn"
-                title="Bold"
+                className="qn-fmt-btn qn-fmt-btn--wide"
+                title="Bold / Italic"
                 onClick={() => applyMarkdownAction("bold")}
               >
-                <Bold size={13} />
-              </button>
-              <button
-                type="button"
-                className="qn-fmt-btn"
-                title="Italic"
-                onClick={() => applyMarkdownAction("italic")}
-              >
-                <Italic size={13} />
+                <span className="qn-fmt-glyph qn-fmt-serif">I</span>
+                <ChevronDown size={11} className="qn-fmt-caret" />
               </button>
               <button
                 type="button"
@@ -756,7 +762,15 @@ export function QuickNoteWindow() {
                 title="Link"
                 onClick={() => applyMarkdownAction("link")}
               >
-                <Link2 size={14} />
+                <Link2 size={14} strokeWidth={1.7} />
+              </button>
+              <button
+                type="button"
+                className={`qn-fmt-btn ${previewMode ? "active" : ""}`}
+                title="Toggle Markdown preview"
+                onClick={() => setPreviewMode((prev) => !prev)}
+              >
+                <Eye size={14} strokeWidth={1.7} />
               </button>
               <button
                 type="button"
@@ -764,7 +778,7 @@ export function QuickNoteWindow() {
                 title="Inline code"
                 onClick={() => applyMarkdownAction("code")}
               >
-                <Code size={14} />
+                <Code2 size={14} strokeWidth={1.7} />
               </button>
               <span className="qn-fmt-divider" />
               <button
@@ -773,7 +787,7 @@ export function QuickNoteWindow() {
                 title="Code block"
                 onClick={() => applyMarkdownAction("codeblock")}
               >
-                <FileCode2 size={14} />
+                <FileCode2 size={14} strokeWidth={1.7} />
               </button>
               <button
                 type="button"
@@ -781,28 +795,22 @@ export function QuickNoteWindow() {
                 title="Quote"
                 onClick={() => applyMarkdownAction("quote")}
               >
-                <Quote size={13} />
-              </button>
-              <button
-                type="button"
-                className="qn-fmt-btn"
-                title="Bullet list"
-                onClick={() => applyMarkdownAction("list")}
-              >
-                <List size={14} />
+                <Quote size={13} strokeWidth={1.7} />
               </button>
               <span className="qn-fmt-divider" />
               <button
                 type="button"
-                className={`qn-fmt-btn ${previewMode ? "active" : ""}`}
-                title="Toggle Markdown preview"
-                onClick={() => setPreviewMode((prev) => !prev)}
+                className="qn-fmt-btn qn-fmt-btn--wide"
+                title="Bullet list"
+                onClick={() => applyMarkdownAction("list")}
               >
-                <Eye size={14} />
+                <List size={14} strokeWidth={1.7} />
+                <ChevronDown size={11} className="qn-fmt-caret" />
               </button>
             </div>
 
             <div className="qn-footer-right">
+              <span className="qn-fmt-divider" />
               <button
                 type="button"
                 className="qn-collapse-btn"
@@ -813,40 +821,38 @@ export function QuickNoteWindow() {
                   setPreviewMode(false);
                 }}
               >
-                <X size={12} />
+                <X size={11} strokeWidth={2.5} />
               </button>
             </div>
           </>
         ) : (
           <>
             <div className="qn-footer-left">
-              <span
-                className={`qn-status ${
-                  statusKind === "error"
-                    ? "is-error"
-                    : statusKind === "saved-board"
-                      ? "is-success"
-                      : ""
-                }`}
-              >
-                {statusText}
-              </span>
+              {hasContent ? (
+                <button
+                  type="button"
+                  className="qn-save-btn"
+                  onClick={() => void handleSaveToBoard()}
+                  disabled={isCommitting}
+                  title="Save to board (Ctrl+S or Ctrl+Enter)"
+                >
+                  <Check size={13} strokeWidth={2.3} />
+                  <span>Save</span>
+                </button>
+              ) : statusKind === "saved-board" || statusKind === "error" ? (
+                <span
+                  className={`qn-status ${
+                    statusKind === "error" ? "is-error" : "is-success"
+                  }`}
+                >
+                  {statusText}
+                </span>
+              ) : null}
             </div>
 
             <span className="qn-char-count">{formatCharacterCount(content)}</span>
 
             <div className="qn-footer-right">
-              <button
-                type="button"
-                className="qn-save-btn"
-                onClick={() => void handleSaveToBoard()}
-                disabled={!hasContent || isCommitting}
-                title="Save to board (Ctrl+S or Ctrl+Enter)"
-              >
-                <Check size={13} strokeWidth={2.4} />
-                <span>Save</span>
-              </button>
-
               <button
                 type="button"
                 className="qn-preview-btn"

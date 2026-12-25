@@ -2654,7 +2654,8 @@ dependencies = [
  "tower-http",
  "url",
  "uuid",
- "window-vibrancy",
+ "webview2-com",
+ "windows",
 ]
 
 [[package]]

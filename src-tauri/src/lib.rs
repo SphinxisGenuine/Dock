@@ -36,11 +36,51 @@ fn should_ignore_quick_note_blur() -> bool {
     false
 }
 
+#[cfg(target_os = "windows")]
+fn apply_tool_window_style(win: &tauri::WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = (ex_style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+            if next != ex_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_tool_window_style(_win: &tauri::WebviewWindow) {}
+
+#[cfg(target_os = "windows")]
+fn disable_webview_native_zoom(win: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings5;
+    use windows::core::Interface;
+    let _ = win.with_webview(|webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(settings) = core.Settings() {
+                let _ = settings.SetIsZoomControlEnabled(false);
+                if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
+                    let _ = settings5.SetIsPinchZoomEnabled(false);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn disable_webview_native_zoom(_win: &tauri::WebviewWindow) {}
+
 fn show_and_focus_window(app: &tauri::AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         if label == "quick-note" {
             mark_quick_note_shown();
         }
+        let _ = win.set_skip_taskbar(true);
+        apply_tool_window_style(&win);
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -48,6 +88,12 @@ fn show_and_focus_window(app: &tauri::AppHandle, label: &str) {
             let _ = win.emit("parking://quick-note-focus", ());
         }
     }
+}
+
+fn hide_window_cleanly(win: &tauri::WebviewWindow) {
+    let _ = win.set_skip_taskbar(true);
+    apply_tool_window_style(win);
+    let _ = win.hide();
 }
 
 fn toggle_window(app: &tauri::AppHandle, label: &str) {
@@ -58,7 +104,7 @@ fn toggle_window(app: &tauri::AppHandle, label: &str) {
             if label == "main" {
                 let _ = win.emit("parking://flush-save", ());
             }
-            let _ = win.hide();
+            hide_window_cleanly(&win);
         } else {
             show_and_focus_window(app, label);
         }
@@ -68,14 +114,14 @@ fn toggle_window(app: &tauri::AppHandle, label: &str) {
 #[tauri::command]
 fn hide_main_window(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
+        hide_window_cleanly(&win);
     }
 }
 
 #[tauri::command]
 fn hide_quick_note(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("quick-note") {
-        let _ = win.hide();
+        hide_window_cleanly(&win);
     }
 }
 
@@ -176,6 +222,7 @@ pub fn run() {
                 if window.label() == "main" {
                     let _ = window.emit("parking://flush-save", ());
                 }
+                let _ = window.set_skip_taskbar(true);
                 let _ = window.hide();
             }
             WindowEvent::Focused(true) => {
@@ -186,6 +233,7 @@ pub fn run() {
             WindowEvent::Focused(false) => {
                 if window.label() == "quick-note" && !should_ignore_quick_note_blur() {
                     let _ = window.emit("parking://quick-note-blur", ());
+                    let _ = window.set_skip_taskbar(true);
                     let _ = window.hide();
                 }
             }
@@ -250,16 +298,20 @@ pub fn run() {
             let api_base = format!("http://{DEFAULT_HOST}:{port}");
             let init_script = format!("window.__PARKING_API_BASE__ = \"{api_base}\";");
 
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let main_win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("PARKING — Local Canvas")
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(800.0, 560.0)
                 .resizable(true)
+                .skip_taskbar(true)
                 .center()
                 .visible(!start_hidden)
                 .zoom_hotkeys_enabled(false)
                 .initialization_script(&init_script)
                 .build()?;
+
+            apply_tool_window_style(&main_win);
+            disable_webview_native_zoom(&main_win);
 
             let quick_win = WebviewWindowBuilder::new(
                 app,
@@ -267,11 +319,10 @@ pub fn run() {
                 WebviewUrl::App("index.html?mode=quick-note".into()),
             )
             .title("PARKING Quick Note")
-            .inner_size(580.0, 360.0)
+            .inner_size(600.0, 360.0)
             .min_inner_size(400.0, 260.0)
             .resizable(true)
             .decorations(false)
-            .transparent(true)
             .shadow(true)
             .always_on_top(true)
             .skip_taskbar(true)
@@ -281,10 +332,8 @@ pub fn run() {
             .initialization_script(&init_script)
             .build()?;
 
-            #[cfg(target_os = "windows")]
-            {
-                let _ = window_vibrancy::apply_mica(&quick_win, Some(true));
-            }
+            apply_tool_window_style(&quick_win);
+            disable_webview_native_zoom(&quick_win);
 
             Ok(())
         })

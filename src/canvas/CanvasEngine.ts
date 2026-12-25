@@ -200,6 +200,10 @@ export class CanvasEngine {
     canvasEl.addEventListener("dblclick", this.handleDoubleClick);
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
+    window.addEventListener("wheel", this.handleWindowWheelCapture, {
+      passive: false,
+      capture: true,
+    });
     this.wheelTarget.addEventListener("wheel", this.handleWheel, { passive: false });
     window.addEventListener("keydown", this.handleKeyDown);
     window.addEventListener("keyup", this.handleKeyUp);
@@ -219,6 +223,7 @@ export class CanvasEngine {
       this.wheelTarget.removeEventListener("wheel", this.handleWheel);
       this.wheelTarget = null;
     }
+    window.removeEventListener("wheel", this.handleWindowWheelCapture, true);
     if (this.canvas) {
       this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
       this.canvas.removeEventListener("dblclick", this.handleDoubleClick);
@@ -1549,6 +1554,12 @@ export class CanvasEngine {
     return false;
   }
 
+  private handleWindowWheelCapture = (e: WheelEvent): void => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+    }
+  };
+
   private handleWheel = (e: WheelEvent): void => {
     const snap = this.snapshot;
     if (!snap) return;
@@ -1563,7 +1574,9 @@ export class CanvasEngine {
     const dy = e.deltaY * unitScale;
 
     if (e.ctrlKey || e.metaKey || e.altKey) {
-      const factor = Math.exp(-dy * 0.0024);
+      // Windows Precision Touchpad pinch sends small pixel deltas; scale up gently for crisp pinch feel
+      const sensitivity = e.deltaMode === 0 && Math.abs(dy) < 25 ? 0.011 : 0.0028;
+      const factor = Math.exp(-dy * sensitivity);
       store.setCamera(zoomAroundPoint(cam, screenPt, cam.zoom * factor));
     } else {
       store.setCamera({
