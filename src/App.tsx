@@ -86,11 +86,58 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen((open) => !open);
+        return;
+      }
+      if (window.__TAURI_INTERNALS__ && (e.ctrlKey || e.metaKey)) {
+        const k = e.key.toLowerCase();
+        if (k === "w" && !e.shiftKey) {
+          e.preventDefault();
+          void (async () => {
+            await flushSave();
+            const { invoke } = await import("@tauri-apps/api/core");
+            await invoke("hide_main_window");
+          })();
+          return;
+        }
+        if (k === "q" && e.shiftKey) {
+          e.preventDefault();
+          void (async () => {
+            await flushSave();
+            const { invoke } = await import("@tauri-apps/api/core");
+            await invoke("quit_app");
+          })();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [flushSave]);
+
+  useEffect(() => {
+    if (!window.__TAURI_INTERNALS__) return;
+    let unlistenCanvas: (() => void) | null = null;
+    let unlistenHide: (() => void) | null = null;
+    let disposed = false;
+
+    void (async () => {
+      const { listen } = await import("@tauri-apps/api/event");
+      if (disposed) return;
+      unlistenCanvas = await listen("parking://canvas-updated", () => {
+        if (useCanvasStore.getState().saveStatus !== "saving") {
+          void load();
+        }
+      });
+      unlistenHide = await listen("parking://flush-save", () => {
+        void flushSave();
+      });
+    })();
+
+    return () => {
+      disposed = true;
+      unlistenCanvas?.();
+      unlistenHide?.();
+    };
+  }, [load, flushSave]);
 
   useEffect(() => {
     engine.onActivateElement = (el) => {

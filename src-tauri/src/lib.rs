@@ -5,22 +5,126 @@ pub mod models;
 pub mod server;
 pub mod workspace;
 
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartManagerExt};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use crate::{
     server::{bind_local_listener, build_router, AppState, DEFAULT_HOST, DEFAULT_PORT},
     workspace::WorkspaceOptions,
 };
 
+fn show_and_focus_window(app: &tauri::AppHandle, label: &str) {
+    if let Some(win) = app.get_webview_window(label) {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        if label == "quick-note" {
+            let _ = win.emit("parking://quick-note-focus", ());
+        }
+    }
+}
+
+fn toggle_window(app: &tauri::AppHandle, label: &str) {
+    if let Some(win) = app.get_webview_window(label) {
+        let is_visible = win.is_visible().unwrap_or(false);
+        let is_focused = win.is_focused().unwrap_or(false);
+        if is_visible && is_focused {
+            if label == "main" {
+                let _ = win.emit("parking://flush-save", ());
+            }
+            let _ = win.hide();
+        } else {
+            show_and_focus_window(app, label);
+        }
+    }
+}
+
+#[tauri::command]
+fn hide_main_window(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn hide_quick_note(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("quick-note") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn open_main_from_quick_note(app: tauri::AppHandle) {
+    show_and_focus_window(&app, "main");
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    if let Some(lock) =
+        app.try_state::<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>()
+    {
+        if let Ok(mut guard) = lock.lock() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+    app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let alt_q = Shortcut::new(Some(Modifiers::ALT), Code::KeyQ);
+    let alt_n = Shortcut::new(Some(Modifiers::ALT), Code::KeyN);
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|a| a == "--hidden") {
+                show_and_focus_window(app, "main");
+            }
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if shortcut == &alt_q {
+                        toggle_window(app, "main");
+                    } else if shortcut == &alt_n {
+                        toggle_window(app, "quick-note");
+                    }
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            hide_main_window,
+            hide_quick_note,
+            open_main_from_quick_note,
+            quit_app,
+        ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                if window.label() == "main" {
+                    let _ = window.emit("parking://flush-save", ());
+                }
+                let _ = window.hide();
+            }
+        })
+        .setup(move |app| {
             let args: Vec<String> = std::env::args().skip(1).collect();
+            let start_hidden = args.iter().any(|a| a == "--hidden");
             let (dir, preferred_port) = crate::server::parse_cli_args(&args);
 
             let state = AppState::new(WorkspaceOptions::default(), None);
+            let mut canvas_rx = state.canvas_events.subscribe();
 
             let (port, shutdown_tx) = tauri::async_runtime::block_on(async {
                 state
@@ -48,17 +152,56 @@ pub fn run() {
 
             let _ = app.manage(std::sync::Mutex::new(Some(shutdown_tx)));
 
+            let app_handle_sync = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(()) = canvas_rx.recv().await {
+                    let _ = app_handle_sync.emit("parking://canvas-updated", ());
+                }
+            });
+
+            if !cfg!(debug_assertions) {
+                let autostart_manager = app.autolaunch();
+                if matches!(autostart_manager.is_enabled(), Ok(false)) {
+                    let _ = autostart_manager.enable();
+                }
+            }
+
+            if let Err(err) = app.global_shortcut().register(alt_q) {
+                eprintln!("Warning: could not register Alt+Q global shortcut: {err}");
+            }
+            if let Err(err) = app.global_shortcut().register(alt_n) {
+                eprintln!("Warning: could not register Alt+N global shortcut: {err}");
+            }
+
             let api_base = format!("http://{DEFAULT_HOST}:{port}");
             let init_script = format!("window.__PARKING_API_BASE__ = \"{api_base}\";");
 
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("PARKING — Local Canvas")
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(800.0, 560.0)
                 .resizable(true)
                 .center()
+                .visible(!start_hidden)
                 .initialization_script(&init_script)
                 .build()?;
+
+            WebviewWindowBuilder::new(
+                app,
+                "quick-note",
+                WebviewUrl::App("index.html?mode=quick-note".into()),
+            )
+            .title("PARKING Quick Note")
+            .inner_size(580.0, 360.0)
+            .min_inner_size(400.0, 260.0)
+            .resizable(true)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .center()
+            .visible(false)
+            .initialization_script(&init_script)
+            .build()?;
 
             Ok(())
         })
@@ -66,7 +209,9 @@ pub fn run() {
         .expect("error while building PARKING")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
-                if let Some(lock) = app_handle.try_state::<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>() {
+                if let Some(lock) = app_handle
+                    .try_state::<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>()
+                {
                     if let Ok(mut guard) = lock.lock() {
                         if let Some(tx) = guard.take() {
                             let _ = tx.send(());

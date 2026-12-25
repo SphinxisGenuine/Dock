@@ -23,7 +23,10 @@ use crate::{
     assets::{AssetStore, SaveAssetInput, ThumbnailSize},
     error::WorkspaceError,
     link_preview::LinkPreviewService,
-    models::{HealthResponse, LinkPreviewRequest, OpenFolderRequest},
+    models::{
+        CommitQuickNoteRequest, HealthResponse, LinkPreviewRequest, OpenFolderRequest,
+        SaveQuickNoteRequest,
+    },
     workspace::{WorkspaceManager, WorkspaceOptions},
 };
 
@@ -41,6 +44,7 @@ pub struct AppState {
     pub assets: Arc<AssetStore>,
     pub link_preview: Arc<LinkPreviewService>,
     pub dist_dir: Option<PathBuf>,
+    pub canvas_events: tokio::sync::broadcast::Sender<()>,
 }
 
 impl AppState {
@@ -48,11 +52,13 @@ impl AppState {
         let workspace = Arc::new(WorkspaceManager::new(options));
         let assets = Arc::new(AssetStore::new(workspace.clone()));
         let link_preview = Arc::new(LinkPreviewService::new(assets.clone()));
+        let (canvas_events, _) = tokio::sync::broadcast::channel(16);
         Self {
             workspace,
             assets,
             link_preview,
             dist_dir,
+            canvas_events,
         }
     }
 }
@@ -153,7 +159,11 @@ async fn security_middleware(req: Request, next: Next) -> Response {
 
         let is_json_route = matches!(
             req_path.as_str(),
-            "/api/canvas" | "/api/folders/open" | "/api/links/preview"
+            "/api/canvas"
+                | "/api/folders/open"
+                | "/api/links/preview"
+                | "/api/quick-note"
+                | "/api/quick-note/commit"
         );
         if is_json_route {
             let ct = req
@@ -473,6 +483,38 @@ async fn link_preview_handler(
     Ok(Json(preview))
 }
 
+async fn get_quick_note_handler(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, WorkspaceError> {
+    let draft = state.workspace.load_quick_note().await?;
+    Ok(Json(draft))
+}
+
+async fn put_quick_note_handler(
+    State(state): State<AppState>,
+    body: BytesWrapper,
+) -> Result<impl IntoResponse, WorkspaceError> {
+    let req: SaveQuickNoteRequest = serde_json::from_slice(&body.0)
+        .map_err(|_| WorkspaceError::bad_request("INVALID_JSON", "Invalid JSON body"))?;
+    let title = req.title.as_deref().unwrap_or("");
+    let content = req.content.as_deref().unwrap_or("");
+    let draft = state.workspace.save_quick_note(title, content).await?;
+    Ok(Json(draft))
+}
+
+async fn commit_quick_note_handler(
+    State(state): State<AppState>,
+    body: BytesWrapper,
+) -> Result<impl IntoResponse, WorkspaceError> {
+    let req: CommitQuickNoteRequest = serde_json::from_slice(&body.0)
+        .map_err(|_| WorkspaceError::bad_request("INVALID_JSON", "Invalid JSON body"))?;
+    let title = req.title.as_deref().unwrap_or("");
+    let content = req.content.as_deref().unwrap_or("");
+    let res = state.workspace.commit_quick_note(title, content).await?;
+    let _ = state.canvas_events.send(());
+    Ok((StatusCode::CREATED, Json(res)))
+}
+
 fn static_mime_type(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "html" => "text/html; charset=utf-8",
@@ -600,6 +642,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/assets/{id}/thumb", get(get_thumb_handler))
         .route("/api/assets/{id}/cover", post(upload_cover_handler))
         .route("/api/links/preview", post(link_preview_handler))
+        .route(
+            "/api/quick-note",
+            get(get_quick_note_handler).put(put_quick_note_handler),
+        )
+        .route("/api/quick-note/commit", post(commit_quick_note_handler))
         .fallback(fallback_handler)
         .layer(middleware::from_fn(security_middleware))
         .layer(cors)

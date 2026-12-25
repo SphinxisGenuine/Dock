@@ -1,0 +1,639 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type MouseEvent,
+} from "react";
+import { Check, LayoutGrid, Plus, RotateCcw, X } from "lucide-react";
+import type { QuickNoteDraft } from "../../shared/canvas";
+import { api } from "../lib/api";
+import { renderSafeMarkdown } from "../lib/markdown";
+import "../styles/quickNote.css";
+
+export const QUICK_NOTE_STORAGE_KEY = "parking.quickNoteDraft";
+export const QUICK_NOTE_SAVE_DEBOUNCE_MS = 200;
+
+type StatusKind = "idle" | "saving" | "saved-board" | "error";
+
+export function formatCharacterCount(text: string): string {
+  const count = text.length;
+  return count === 1 ? "1 character" : `${count} characters`;
+}
+
+export function hasQuickNoteContent(title: string, content: string): boolean {
+  return title.trim().length > 0 || content.trim().length > 0;
+}
+
+export function buildQuickNoteStoragePayload(
+  title: string,
+  content: string,
+  updatedAt = new Date().toISOString()
+): QuickNoteDraft {
+  return {
+    title,
+    content,
+    updatedAt,
+  };
+}
+
+export function parseQuickNoteStoragePayload(raw: string | null): QuickNoteDraft | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const candidate = parsed as Partial<QuickNoteDraft>;
+    if (typeof candidate.title !== "string" || typeof candidate.content !== "string") {
+      return null;
+    }
+    return {
+      title: candidate.title,
+      content: candidate.content,
+      updatedAt: typeof candidate.updatedAt === "string" ? candidate.updatedAt : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function pickNewerQuickNoteDraft(
+  local: QuickNoteDraft | null,
+  remote: QuickNoteDraft | null
+): QuickNoteDraft {
+  if (!local && !remote) {
+    return { title: "", content: "", updatedAt: "" };
+  }
+  if (!local) return remote!;
+  if (!remote) return local;
+
+  const localHas = hasQuickNoteContent(local.title, local.content);
+  const remoteHas = hasQuickNoteContent(remote.title, remote.content);
+
+  if (remoteHas && !localHas) return remote;
+  if (localHas && !remoteHas) return local;
+
+  const localTs = Date.parse(local.updatedAt);
+  const remoteTs = Date.parse(remote.updatedAt);
+
+  if (Number.isFinite(localTs) && Number.isFinite(remoteTs)) {
+    return remoteTs > localTs ? remote : local;
+  }
+  if (Number.isFinite(remoteTs) && !Number.isFinite(localTs)) {
+    return remote;
+  }
+  return local;
+}
+
+function readLocalDraft(): QuickNoteDraft | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return parseQuickNoteStoragePayload(window.localStorage.getItem(QUICK_NOTE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalDraft(draft: QuickNoteDraft): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(QUICK_NOTE_STORAGE_KEY, JSON.stringify(draft));
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
+}
+
+function clearLocalDraft(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(QUICK_NOTE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isTauriEnvironment(): boolean {
+  return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+}
+
+async function invokeTauriCommand(command: string): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke(command);
+}
+
+async function emitCanvasUpdatedEvent(): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  try {
+    const { emit } = await import("@tauri-apps/api/event");
+    await emit("parking://canvas-updated");
+  } catch {
+    // Ignore Tauri bridge failures
+  }
+}
+
+function stopDragPropagation(e: MouseEvent<HTMLElement>): void {
+  e.stopPropagation();
+}
+
+export function QuickNoteWindow() {
+  const initialDraftRef = useRef<QuickNoteDraft | null>(null);
+  if (initialDraftRef.current === null) {
+    initialDraftRef.current = readLocalDraft() ?? { title: "", content: "", updatedAt: "" };
+  }
+
+  const [title, setTitle] = useState<string>(initialDraftRef.current.title);
+  const [content, setContent] = useState<string>(initialDraftRef.current.content);
+  const [previewMode, setPreviewMode] = useState<boolean>(false);
+  const [statusText, setStatusText] = useState<string>("Draft saved");
+  const [statusKind, setStatusKind] = useState<StatusKind>("idle");
+  const [isCommitting, setIsCommitting] = useState<boolean>(false);
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const titleRef = useRef<string>(title);
+  const contentRef = useRef<string>(content);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveRef = useRef<boolean>(false);
+  const inFlightSaveRef = useRef<Promise<void> | null>(null);
+  const saveSeqRef = useRef<number>(0);
+  const hasEditedSinceMountRef = useRef<boolean>(false);
+  const draftRevisionRef = useRef<number>(0);
+
+  titleRef.current = title;
+  contentRef.current = content;
+
+  const focusEditor = useCallback(() => {
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  }, []);
+
+  const clearScheduledSave = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
+
+  const persistDraftRemote = useCallback(async (nextTitle: string, nextContent: string) => {
+    const revision = draftRevisionRef.current;
+    const seq = ++saveSeqRef.current;
+    pendingSaveRef.current = false;
+    setStatusText("Saving…");
+    setStatusKind("saving");
+
+    const promise = (async () => {
+      try {
+        const saved = await api.saveQuickNote({ title: nextTitle, content: nextContent });
+        if (revision !== draftRevisionRef.current) return;
+        writeLocalDraft(
+          buildQuickNoteStoragePayload(saved.title, saved.content, saved.updatedAt)
+        );
+        setStatusText("Draft saved");
+        setStatusKind("idle");
+      } catch (err) {
+        if (revision !== draftRevisionRef.current) return;
+        setStatusText(err instanceof Error ? err.message : "Failed to save draft");
+        setStatusKind("error");
+      } finally {
+        if (saveSeqRef.current === seq) {
+          inFlightSaveRef.current = null;
+        }
+      }
+    })();
+
+    inFlightSaveRef.current = promise;
+    await promise;
+  }, []);
+
+  const flushSave = useCallback(async () => {
+    clearScheduledSave();
+    if (pendingSaveRef.current) {
+      await persistDraftRemote(titleRef.current, contentRef.current);
+      return;
+    }
+    if (inFlightSaveRef.current) {
+      await inFlightSaveRef.current;
+    }
+  }, [clearScheduledSave, persistDraftRemote]);
+
+  const scheduleDraftSave = useCallback(
+    (nextTitle: string, nextContent: string) => {
+      hasEditedSinceMountRef.current = true;
+      draftRevisionRef.current += 1;
+      pendingSaveRef.current = true;
+
+      writeLocalDraft(buildQuickNoteStoragePayload(nextTitle, nextContent));
+      setStatusText("Saving…");
+      setStatusKind("saving");
+
+      clearScheduledSave();
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        void persistDraftRemote(titleRef.current, contentRef.current);
+      }, QUICK_NOTE_SAVE_DEBOUNCE_MS);
+    },
+    [clearScheduledSave, persistDraftRemote]
+  );
+
+  // Sync from backend on mount without clobbering newer local edits
+  useEffect(() => {
+    let cancelled = false;
+    const localAtMount = readLocalDraft();
+
+    void (async () => {
+      try {
+        const remote = await api.getQuickNote();
+        if (cancelled || hasEditedSinceMountRef.current) return;
+
+        const chosen = pickNewerQuickNoteDraft(localAtMount, remote);
+        titleRef.current = chosen.title;
+        contentRef.current = chosen.content;
+        setTitle(chosen.title);
+        setContent(chosen.content);
+
+        if (hasQuickNoteContent(chosen.title, chosen.content)) {
+          writeLocalDraft(chosen);
+          // If local had unsynced content while remote was empty/older, push it to server
+          const remoteHas = hasQuickNoteContent(remote.title, remote.content);
+          if (!remoteHas || chosen === localAtMount) {
+            void api.saveQuickNote({ title: chosen.title, content: chosen.content }).catch(() => {});
+          }
+        }
+      } catch {
+        // Offline / startup fallback: localStorage draft remains active
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Auto-focus textarea on mount, window focus, and Tauri focus event
+  useEffect(() => {
+    if (!previewMode) {
+      focusEditor();
+    }
+  }, [previewMode, focusEditor]);
+
+  useEffect(() => {
+    const onWindowFocus = () => {
+      if (!previewMode) {
+        focusEditor();
+      }
+    };
+    window.addEventListener("focus", onWindowFocus);
+    return () => window.removeEventListener("focus", onWindowFocus);
+  }, [previewMode, focusEditor]);
+
+  useEffect(() => {
+    if (!isTauriEnvironment()) return;
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+
+    void (async () => {
+      try {
+        const { listen } = await import("@tauri-apps/api/event");
+        if (disposed) return;
+        unlisten = await listen("parking://quick-note-focus", () => {
+          focusEditor();
+        });
+      } catch {
+        // Ignore if event listener cannot attach
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [focusEditor]);
+
+  // Cleanup debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      clearScheduledSave();
+    };
+  }, [clearScheduledSave]);
+
+  const handleClose = useCallback(async () => {
+    await flushSave();
+    try {
+      await invokeTauriCommand("hide_quick_note");
+    } catch (err) {
+      setStatusText(err instanceof Error ? err.message : "Failed to hide window");
+      setStatusKind("error");
+    }
+  }, [flushSave]);
+
+  const handleOpenMain = useCallback(async () => {
+    await flushSave();
+    try {
+      await invokeTauriCommand("open_main_from_quick_note");
+    } catch (err) {
+      setStatusText(err instanceof Error ? err.message : "Failed to open board");
+      setStatusKind("error");
+    }
+  }, [flushSave]);
+
+  const handleSaveToBoard = useCallback(async () => {
+    const currentTitle = titleRef.current;
+    const currentContent = contentRef.current;
+    if (!hasQuickNoteContent(currentTitle, currentContent) || isCommitting) {
+      return;
+    }
+
+    clearScheduledSave();
+    pendingSaveRef.current = false;
+    draftRevisionRef.current += 1;
+    const commitRevision = draftRevisionRef.current;
+
+    setIsCommitting(true);
+    setStatusText("Saving…");
+    setStatusKind("saving");
+
+    try {
+      await api.commitQuickNote({ title: currentTitle, content: currentContent });
+      await emitCanvasUpdatedEvent();
+      if (commitRevision !== draftRevisionRef.current) return;
+
+      clearLocalDraft();
+      titleRef.current = "";
+      contentRef.current = "";
+      setTitle("");
+      setContent("");
+      setPreviewMode(false);
+      setStatusText("Saved to board");
+      setStatusKind("saved-board");
+      focusEditor();
+    } catch (err) {
+      if (commitRevision !== draftRevisionRef.current) return;
+      setStatusText(err instanceof Error ? err.message : "Failed to save to board");
+      setStatusKind("error");
+    } finally {
+      setIsCommitting(false);
+    }
+  }, [clearScheduledSave, focusEditor, isCommitting]);
+
+  const handleNewNote = useCallback(async () => {
+    if (isCommitting) return;
+    const currentTitle = titleRef.current;
+    const currentContent = contentRef.current;
+
+    clearScheduledSave();
+    pendingSaveRef.current = false;
+    draftRevisionRef.current += 1;
+    const actionRevision = draftRevisionRef.current;
+
+    if (hasQuickNoteContent(currentTitle, currentContent)) {
+      setIsCommitting(true);
+      setStatusText("Saving…");
+      setStatusKind("saving");
+      try {
+        await api.commitQuickNote({ title: currentTitle, content: currentContent });
+        await emitCanvasUpdatedEvent();
+        if (actionRevision !== draftRevisionRef.current) return;
+
+        clearLocalDraft();
+        titleRef.current = "";
+        contentRef.current = "";
+        setTitle("");
+        setContent("");
+        setPreviewMode(false);
+        await api.saveQuickNote({ title: "", content: "" });
+        if (actionRevision !== draftRevisionRef.current) return;
+
+        setStatusText("Saved to board");
+        setStatusKind("saved-board");
+        focusEditor();
+      } catch (err) {
+        if (actionRevision !== draftRevisionRef.current) return;
+        setStatusText(err instanceof Error ? err.message : "Failed to create new note");
+        setStatusKind("error");
+      } finally {
+        setIsCommitting(false);
+      }
+      return;
+    }
+
+    clearLocalDraft();
+    titleRef.current = "";
+    contentRef.current = "";
+    setTitle("");
+    setContent("");
+    setPreviewMode(false);
+    try {
+      await api.saveQuickNote({ title: "", content: "" });
+      if (actionRevision !== draftRevisionRef.current) return;
+      setStatusText("Draft saved");
+      setStatusKind("idle");
+    } catch (err) {
+      if (actionRevision !== draftRevisionRef.current) return;
+      setStatusText(err instanceof Error ? err.message : "Failed to clear draft");
+      setStatusKind("error");
+    }
+    focusEditor();
+  }, [clearScheduledSave, focusEditor, isCommitting]);
+
+  const handleDiscard = useCallback(async () => {
+    if (!hasQuickNoteContent(titleRef.current, contentRef.current) || isCommitting) {
+      return;
+    }
+
+    clearScheduledSave();
+    pendingSaveRef.current = false;
+    draftRevisionRef.current += 1;
+    const actionRevision = draftRevisionRef.current;
+
+    clearLocalDraft();
+    titleRef.current = "";
+    contentRef.current = "";
+    setTitle("");
+    setContent("");
+    setPreviewMode(false);
+
+    try {
+      await api.saveQuickNote({ title: "", content: "" });
+      if (actionRevision !== draftRevisionRef.current) return;
+      setStatusText("Draft saved");
+      setStatusKind("idle");
+    } catch (err) {
+      if (actionRevision !== draftRevisionRef.current) return;
+      setStatusText(err instanceof Error ? err.message : "Failed to discard draft");
+      setStatusKind("error");
+    }
+    focusEditor();
+  }, [clearScheduledSave, focusEditor, isCommitting]);
+
+  // Global keyboard shortcuts: Escape (flush + hide), Ctrl/Cmd+S or Ctrl/Cmd+Enter (commit)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void handleClose();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "s" || e.key === "Enter")) {
+        e.preventDefault();
+        void handleSaveToBoard();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleClose, handleSaveToBoard]);
+
+  const handleTitleChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const nextTitle = e.target.value;
+    setTitle(nextTitle);
+    titleRef.current = nextTitle;
+    scheduleDraftSave(nextTitle, contentRef.current);
+  };
+
+  const handleContentChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
+    const nextContent = e.target.value;
+    setContent(nextContent);
+    contentRef.current = nextContent;
+    scheduleDraftSave(titleRef.current, nextContent);
+  };
+
+  const hasContent = hasQuickNoteContent(title, content);
+
+  return (
+    <div className="quick-note-shell">
+      <header className="qn-header" data-tauri-drag-region>
+        <div className="qn-header-left" data-tauri-drag-region="false">
+          <button
+            type="button"
+            className="qn-icon-btn"
+            title="Open Main Board"
+            aria-label="Open Main Board"
+            data-tauri-drag-region="false"
+            onMouseDown={stopDragPropagation}
+            onClick={() => void handleOpenMain()}
+          >
+            <LayoutGrid size={15} />
+          </button>
+
+          <button
+            type="button"
+            className="qn-icon-btn"
+            title="New Note"
+            aria-label="New Note"
+            data-tauri-drag-region="false"
+            onMouseDown={stopDragPropagation}
+            onClick={() => void handleNewNote()}
+            disabled={isCommitting}
+          >
+            <Plus size={16} />
+          </button>
+
+          <button
+            type="button"
+            className="qn-icon-btn qn-icon-btn--danger"
+            title="Discard Draft"
+            aria-label="Discard Draft"
+            data-tauri-drag-region="false"
+            onMouseDown={stopDragPropagation}
+            onClick={() => void handleDiscard()}
+            disabled={!hasContent || isCommitting}
+          >
+            <RotateCcw size={14} />
+          </button>
+        </div>
+
+        <input
+          type="text"
+          className="qn-title-input"
+          value={title}
+          onChange={handleTitleChange}
+          placeholder="Untitled"
+          aria-label="Note title"
+          data-tauri-drag-region="false"
+          onMouseDown={stopDragPropagation}
+        />
+
+        <div className="qn-header-right" data-tauri-drag-region="false">
+          <button
+            type="button"
+            className="qn-icon-btn"
+            title="Close (Esc)"
+            aria-label="Close Quick Note"
+            data-tauri-drag-region="false"
+            onMouseDown={stopDragPropagation}
+            onClick={() => void handleClose()}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      </header>
+
+      <main className="qn-body">
+        {previewMode ? (
+          <div className="qn-preview" aria-label="Markdown preview">
+            {hasQuickNoteContent("", content) ? (
+              renderSafeMarkdown(content)
+            ) : (
+              <p className="qn-preview-empty">Nothing to preview yet.</p>
+            )}
+          </div>
+        ) : (
+          <textarea
+            ref={textareaRef}
+            className="qn-textarea"
+            value={content}
+            onChange={handleContentChange}
+            placeholder="Start writing..."
+            aria-label="Quick note content"
+            spellCheck
+            autoFocus
+          />
+        )}
+      </main>
+
+      <footer className="qn-footer">
+        <div className="qn-footer-left">
+          <span
+            className={`qn-status ${
+              statusKind === "error"
+                ? "is-error"
+                : statusKind === "saved-board"
+                  ? "is-success"
+                  : ""
+            }`}
+          >
+            {statusText}
+          </span>
+        </div>
+
+        <span className="qn-char-count">{formatCharacterCount(content)}</span>
+
+        <div className="qn-footer-right">
+          <button
+            type="button"
+            className="qn-save-btn"
+            onClick={() => void handleSaveToBoard()}
+            disabled={!hasContent || isCommitting}
+            title="Save to board (Ctrl+S or Ctrl+Enter)"
+          >
+            <Check size={13} strokeWidth={2.4} />
+            <span>Save</span>
+          </button>
+
+          <button
+            type="button"
+            className={`qn-preview-btn ${previewMode ? "active" : ""}`}
+            onClick={() => setPreviewMode((prev) => !prev)}
+            aria-pressed={previewMode}
+            title="Toggle Markdown preview"
+            aria-label="Toggle Markdown preview"
+          >
+            T
+          </button>
+        </div>
+      </footer>
+    </div>
+  );
+}

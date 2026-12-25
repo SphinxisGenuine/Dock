@@ -247,6 +247,23 @@ export interface LinkPreviewResponse {
   platformMeta?: LinkPlatformMeta;
 }
 
+export interface QuickNoteDraft {
+  title: string;
+  content: string;
+  updatedAt: string;
+}
+
+export interface CommitQuickNoteRequest {
+  title: string;
+  content: string;
+}
+
+export interface CommitQuickNoteResponse {
+  ok: true;
+  elementId: string;
+  updatedAt: string;
+}
+
 /* ---------------- Defaults ---------------- */
 
 export const DEFAULT_PDF_READING_STATE: PdfReadingState = {

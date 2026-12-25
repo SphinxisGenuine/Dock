@@ -3,7 +3,9 @@ import type {
   AssetMeta,
   CanvasDocument,
   CanvasResponse,
+  CommitQuickNoteResponse,
   LinkPreviewResponse,
+  QuickNoteDraft,
   RecentFoldersResponse,
   SaveCanvasResponse,
 } from "../../shared/canvas";
@@ -125,6 +127,24 @@ export const api = {
     return requestJson<AssetMeta>(`/api/assets/${encodeURIComponent(assetId)}`, {
       method: "PUT",
       body: JSON.stringify({ content }),
+    });
+  },
+
+  getQuickNote(): Promise<QuickNoteDraft> {
+    return requestJson<QuickNoteDraft>("/api/quick-note");
+  },
+
+  saveQuickNote(draft: { title: string; content: string }): Promise<QuickNoteDraft> {
+    return requestJson<QuickNoteDraft>("/api/quick-note", {
+      method: "PUT",
+      body: JSON.stringify(draft),
+    });
+  },
+
+  commitQuickNote(draft: { title: string; content: string }): Promise<CommitQuickNoteResponse> {
+    return requestJson<CommitQuickNoteResponse>("/api/quick-note/commit", {
+      method: "POST",
+      body: JSON.stringify(draft),
     });
   },
 };

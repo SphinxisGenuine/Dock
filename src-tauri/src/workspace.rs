@@ -17,17 +17,25 @@ use uuid::Uuid;
 use crate::{
     error::WorkspaceError,
     models::{
-        create_empty_canvas, now_iso_string, CanvasDocument, CanvasResponse, RecentFolderEntry,
-        RecentFoldersResponse, SaveCanvasResponse,
+        create_empty_canvas, now_iso_string, CanvasDocument, CanvasResponse,
+        CommitQuickNoteResponse, QuickNoteDraft, RecentFolderEntry, RecentFoldersResponse,
+        SaveCanvasResponse,
     },
 };
 
 const CONFIG_DIR_NAME: &str = ".parking";
 const CONFIG_FILE_NAME: &str = "config.json";
+const QUICK_NOTE_FILE_NAME: &str = "quick-note.json";
 const CANVAS_FILE_NAME: &str = "canvas.json";
 const ASSETS_DIR_NAME: &str = "assets";
 const CACHE_DIR_NAME: &str = ".cache";
 const MAX_RECENT_FOLDERS: usize = 15;
+const QUICK_NOTE_WIDTH: f64 = 280.0;
+const QUICK_NOTE_MIN_HEIGHT: f64 = 160.0;
+const QUICK_NOTE_MAX_HEIGHT: f64 = 380.0;
+const PLACEMENT_STEP: f64 = 32.0;
+const PLACEMENT_PADDING: f64 = 24.0;
+const PLACEMENT_MAX_RINGS: i32 = 200;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,8 +266,123 @@ async fn atomic_write_json<T: Serialize>(target_path: &Path, data: &T) -> Result
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Rect {
+    fn overlaps_padded(self, other: Rect, padding: f64) -> bool {
+        self.x < other.x + other.w + padding
+            && self.x + self.w + padding > other.x
+            && self.y < other.y + other.h + padding
+            && self.y + self.h + padding > other.y
+    }
+}
+
+fn estimate_note_dimensions(markdown: &str) -> (f64, f64) {
+    let mut visual_lines = 0.0_f64;
+    for line in markdown.lines() {
+        let char_count = line.chars().count();
+        if char_count == 0 {
+            visual_lines += 0.75;
+        } else {
+            let chars_per_line = if line.starts_with('#') { 22.0 } else { 30.0 };
+            visual_lines += ((char_count as f64) / chars_per_line).ceil().max(1.0);
+        }
+    }
+    let estimated_height = (36.0 + visual_lines * 22.0)
+        .round()
+        .clamp(QUICK_NOTE_MIN_HEIGHT, QUICK_NOTE_MAX_HEIGHT);
+    (QUICK_NOTE_WIDTH, estimated_height)
+}
+
+fn find_non_overlapping_position(
+    doc: &CanvasDocument,
+    width: f64,
+    height: f64,
+) -> (f64, f64) {
+    let boxes: Vec<Rect> = doc
+        .elements
+        .values()
+        .filter_map(|val| {
+            let x = val.get("x").and_then(Value::as_f64)?;
+            let y = val.get("y").and_then(Value::as_f64)?;
+            let w = val.get("width").and_then(Value::as_f64)?;
+            let h = val.get("height").and_then(Value::as_f64)?;
+            if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+                return None;
+            }
+            Some(Rect {
+                x: if w < 0.0 { x + w } else { x },
+                y: if h < 0.0 { y + h } else { y },
+                w: w.abs(),
+                h: h.abs(),
+            })
+        })
+        .collect();
+
+    let (anchor_cx, anchor_cy) = if boxes.is_empty() {
+        (doc.camera.x, doc.camera.y)
+    } else {
+        let count = boxes.len() as f64;
+        let sum_cx: f64 = boxes.iter().map(|b| b.x + b.w / 2.0).sum();
+        let sum_cy: f64 = boxes.iter().map(|b| b.y + b.h / 2.0).sum();
+        (sum_cx / count, sum_cy / count)
+    };
+
+    let base_x = (anchor_cx - width / 2.0).round();
+    let base_y = (anchor_cy - height / 2.0).round();
+
+    let fits = |cand_x: f64, cand_y: f64| -> bool {
+        let cand = Rect {
+            x: cand_x,
+            y: cand_y,
+            w: width,
+            h: height,
+        };
+        !boxes
+            .iter()
+            .any(|existing| cand.overlaps_padded(*existing, PLACEMENT_PADDING))
+    };
+
+    if fits(base_x, base_y) {
+        return (base_x, base_y);
+    }
+
+    for ring in 1..=PLACEMENT_MAX_RINGS {
+        let mut offsets: Vec<(i32, i32)> = Vec::with_capacity((ring as usize) * 8);
+        for gx in -ring..=ring {
+            for gy in -ring..=ring {
+                if gx.abs() == ring || gy.abs() == ring {
+                    offsets.push((gx, gy));
+                }
+            }
+        }
+        offsets.sort_by_key(|&(gx, gy)| (gx * gx + gy * gy, gy.abs(), gx.abs(), gy, gx));
+
+        for (gx, gy) in offsets {
+            let cand_x = base_x + (gx as f64) * PLACEMENT_STEP;
+            let cand_y = base_y + (gy as f64) * PLACEMENT_STEP;
+            if fits(cand_x, cand_y) {
+                return (cand_x, cand_y);
+            }
+        }
+    }
+
+    let max_right = boxes
+        .iter()
+        .map(|b| b.x + b.w)
+        .fold(base_x, f64::max);
+    (max_right + PLACEMENT_PADDING, base_y)
+}
+
 pub struct WorkspaceManager {
     config_path: PathBuf,
+    quick_note_path: PathBuf,
     fallback_dir: PathBuf,
     active: RwLock<Option<ActiveWorkspace>>,
     write_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
@@ -271,6 +394,10 @@ impl WorkspaceManager {
             .config_path
             .map(|p| resolve_lexical(&p))
             .unwrap_or_else(default_config_path);
+        let quick_note_path = config_path
+            .parent()
+            .map(|dir| dir.join(QUICK_NOTE_FILE_NAME))
+            .unwrap_or_else(|| PathBuf::from(QUICK_NOTE_FILE_NAME));
         let fallback_dir = options
             .default_dir
             .map(|p| resolve_lexical(&p))
@@ -278,6 +405,7 @@ impl WorkspaceManager {
 
         Self {
             config_path,
+            quick_note_path,
             fallback_dir,
             active: RwLock::new(None),
             write_locks: Mutex::new(HashMap::new()),
@@ -512,6 +640,130 @@ impl WorkspaceManager {
             ok: true,
             label: ws.label,
             updated_at,
+        })
+    }
+
+    pub async fn load_quick_note(&self) -> Result<QuickNoteDraft, WorkspaceError> {
+        let empty = || QuickNoteDraft {
+            title: String::new(),
+            content: String::new(),
+            updated_at: now_iso_string(),
+        };
+
+        let lock = self.lock_for(&self.quick_note_path).await;
+        let _guard = lock.lock().await;
+
+        let Ok(raw) = fs::read_to_string(&self.quick_note_path).await else {
+            return Ok(empty());
+        };
+        match serde_json::from_str::<QuickNoteDraft>(&raw) {
+            Ok(draft) => Ok(draft),
+            Err(_) => Ok(empty()),
+        }
+    }
+
+    pub async fn save_quick_note(
+        &self,
+        title: &str,
+        content: &str,
+    ) -> Result<QuickNoteDraft, WorkspaceError> {
+        let draft = QuickNoteDraft {
+            title: title.to_string(),
+            content: content.to_string(),
+            updated_at: now_iso_string(),
+        };
+
+        let lock = self.lock_for(&self.quick_note_path).await;
+        let _guard = lock.lock().await;
+        atomic_write_json(&self.quick_note_path, &draft).await?;
+
+        Ok(draft)
+    }
+
+    pub async fn commit_quick_note(
+        &self,
+        title: &str,
+        content: &str,
+    ) -> Result<CommitQuickNoteResponse, WorkspaceError> {
+        let trimmed_title = title.trim();
+        let trimmed_content = content.trim();
+        let has_title =
+            !trimmed_title.is_empty() && !trimmed_title.eq_ignore_ascii_case("untitled");
+        let has_content = !trimmed_content.is_empty();
+
+        if !has_title && !has_content {
+            return Err(WorkspaceError::bad_request(
+                "EMPTY_QUICK_NOTE",
+                "Quick note is empty",
+            ));
+        }
+
+        let markdown = if has_title {
+            if has_content {
+                format!("# {trimmed_title}\n\n{trimmed_content}")
+            } else {
+                format!("# {trimmed_title}")
+            }
+        } else {
+            trimmed_content.to_string()
+        };
+
+        let (width, height) = estimate_note_dimensions(&markdown);
+        let ws = self.get_active_workspace().await?;
+        let element_id = format!("note-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let now = now_iso_string();
+
+        {
+            let lock = self.lock_for(&ws.canvas_path).await;
+            let _guard = lock.lock().await;
+
+            let raw = fs::read_to_string(&ws.canvas_path).await?;
+            let parsed: Value = serde_json::from_str(&raw).map_err(|_| {
+                WorkspaceError::bad_request(
+                    "INVALID_CANVAS_FILE",
+                    "canvas.json contains invalid JSON",
+                )
+            })?;
+            if !is_valid_canvas_document(&parsed) {
+                return Err(WorkspaceError::bad_request(
+                    "INVALID_CANVAS_FILE",
+                    "canvas.json does not match schemaVersion 1",
+                ));
+            }
+            let mut doc: CanvasDocument = serde_json::from_value(parsed).map_err(|_| {
+                WorkspaceError::bad_request("INVALID_CANVAS_FILE", "canvas.json schema error")
+            })?;
+
+            let (x, y) = find_non_overlapping_position(&doc, width, height);
+            let note_element = serde_json::json!({
+                "id": element_id,
+                "type": "note",
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "opacity": 1.0,
+                "content": markdown,
+                "backgroundColor": "#2d2a1e",
+                "textColor": "#f1f3f5",
+                "createdAt": now,
+                "updatedAt": now,
+            });
+
+            doc.elements.insert(element_id.clone(), note_element);
+            doc.z_order.push(element_id.clone());
+            doc.updated_at = now.clone();
+
+            let stamped = dedupe_z_order(doc);
+            atomic_write_json(&ws.canvas_path, &stamped).await?;
+        }
+
+        self.save_quick_note("", "").await?;
+
+        Ok(CommitQuickNoteResponse {
+            ok: true,
+            element_id,
+            updated_at: now,
         })
     }
 }

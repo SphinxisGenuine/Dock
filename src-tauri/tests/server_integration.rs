@@ -8,7 +8,10 @@ use http_body_util::BodyExt;
 use image::{ImageFormat, Rgba, RgbaImage};
 use parking_lib::{
     link_preview::{is_private_or_reserved_ip, parse_link_url},
-    models::{create_empty_canvas, AssetMeta, CanvasResponse, LinkPlatform, RecentFoldersResponse},
+    models::{
+        create_empty_canvas, AssetMeta, CanvasResponse, CommitQuickNoteResponse, LinkPlatform,
+        QuickNoteDraft, RecentFoldersResponse,
+    },
     server::{build_router, AppState},
     workspace::WorkspaceOptions,
 };
@@ -539,4 +542,396 @@ fn link_url_parsing_and_ssrf_checks() {
     assert!(is_private_or_reserved_ip("2002:7f00:0001::"));
     assert!(!is_private_or_reserved_ip("93.184.216.34"));
     assert!(!is_private_or_reserved_ip("2606:2800:220:1:248:1893:25c8:1946"));
+}
+
+#[tokio::test]
+async fn quick_note_draft_persists_across_reloads() {
+    let tmp = TempDir::new().expect("tempdir");
+    let config_path = tmp.path().join("config.json");
+    let board_dir = tmp.path().join("QuickNoteBoard");
+
+    let state1 = AppState::new(
+        WorkspaceOptions {
+            config_path: Some(config_path.clone()),
+            default_dir: Some(board_dir.clone()),
+        },
+        None,
+    );
+    state1.workspace.init_workspace(None).await.unwrap();
+    let router1 = build_router(state1);
+
+    // Initial GET returns empty draft
+    let initial_res = router1
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/quick-note")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(initial_res.status(), StatusCode::OK);
+    let initial_draft: QuickNoteDraft = serde_json::from_slice(
+        &initial_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(initial_draft.title, "");
+    assert_eq!(initial_draft.content, "");
+
+    // PUT requires application/json
+    let wrong_ct = router1
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/quick-note")
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "title": "Idea", "content": "Details" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_ct.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // PUT saves draft in quick-note.json next to config.json
+    let put_res = router1
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/quick-note")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "title": "Sprint Notes",
+                        "content": "- Item 1\n- Item 2"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_res.status(), StatusCode::OK);
+    assert!(tmp.path().join("quick-note.json").is_file());
+
+    // Reload with a fresh AppState using the same config_path
+    let state2 = AppState::new(
+        WorkspaceOptions {
+            config_path: Some(config_path),
+            default_dir: Some(board_dir),
+        },
+        None,
+    );
+    state2.workspace.init_workspace(None).await.unwrap();
+    let router2 = build_router(state2);
+
+    let reloaded_res = router2
+        .oneshot(
+            Request::builder()
+                .uri("/api/quick-note")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reloaded_res.status(), StatusCode::OK);
+    let reloaded: QuickNoteDraft = serde_json::from_slice(
+        &reloaded_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(reloaded.title, "Sprint Notes");
+    assert_eq!(reloaded.content, "- Item 1\n- Item 2");
+}
+
+#[tokio::test]
+async fn quick_note_commit_validation_formatting_and_non_overlapping_placement() {
+    let tmp = TempDir::new().expect("tempdir");
+    let config_path = tmp.path().join("config.json");
+    let board_dir = tmp.path().join("CommitBoard");
+
+    let state = AppState::new(
+        WorkspaceOptions {
+            config_path: Some(config_path),
+            default_dir: Some(board_dir),
+        },
+        None,
+    );
+    state.workspace.init_workspace(None).await.unwrap();
+    let mut rx = state.canvas_events.subscribe();
+    let router = build_router(state);
+
+    // Empty / "Untitled"-only payloads rejected with 400
+    for payload in [
+        json!({ "title": "", "content": "   " }),
+        json!({ "title": "Untitled", "content": "" }),
+        json!({ "title": "  untitled  ", "content": "\n " }),
+    ] {
+        let res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/quick-note/commit")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    // Seed canvas with an existing element at (0, 0)
+    let mut seeded = create_empty_canvas("Populated");
+    seeded.elements.insert(
+        "existing-1".to_string(),
+        json!({
+            "id": "existing-1",
+            "type": "shape",
+            "shapeKind": "rectangle",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 280.0,
+            "height": 180.0,
+            "opacity": 1.0,
+            "strokeColor": "#ffffff",
+            "fillColor": "transparent",
+            "strokeWidth": 2.0,
+            "sketchy": false,
+            "seed": 1,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z"
+        }),
+    );
+    seeded.z_order.push("existing-1".to_string());
+    let put_canvas = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/canvas")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&seeded).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_canvas.status(), StatusCode::OK);
+
+    // Save draft first so we verify commit clears it
+    router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/quick-note")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "title": "Temp", "content": "Draft" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // Commit 1: Title + content -> "# Title\n\nBody"
+    let commit1 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/quick-note/commit")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "title": "Architecture",
+                        "content": "Keep state local."
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(commit1.status(), StatusCode::CREATED);
+    let c1: CommitQuickNoteResponse = serde_json::from_slice(
+        &commit1.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert!(c1.ok);
+    assert!(c1.element_id.starts_with("note-"));
+    assert!(rx.try_recv().is_ok());
+
+    // Draft should now be reset
+    let after_commit_draft: QuickNoteDraft = serde_json::from_slice(
+        &router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/quick-note")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(after_commit_draft.title, "");
+    assert_eq!(after_commit_draft.content, "");
+
+    // Commit 2: Untitled + content -> body only (no "# Untitled")
+    let commit2 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/quick-note/commit")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "title": "Untitled",
+                        "content": "  Loose thought without heading  "
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(commit2.status(), StatusCode::CREATED);
+    let c2: CommitQuickNoteResponse = serde_json::from_slice(
+        &commit2.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+
+    // Commit 3 & 4: title-only + multi-line note
+    let commit3 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/quick-note/commit")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "title": "Solo Heading", "content": "" }))
+                        .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(commit3.status(), StatusCode::CREATED);
+    let c3: CommitQuickNoteResponse = serde_json::from_slice(
+        &commit3.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+
+    let commit4 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/quick-note/commit")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "title": "Checklist",
+                        "content": "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(commit4.status(), StatusCode::CREATED);
+    let c4: CommitQuickNoteResponse = serde_json::from_slice(
+        &commit4.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+
+    // Inspect resulting canvas document
+    let canvas_res = router
+        .oneshot(
+            Request::builder()
+                .uri("/api/canvas")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(canvas_res.status(), StatusCode::OK);
+    let canvas: CanvasResponse = serde_json::from_slice(
+        &canvas_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+
+    let doc = &canvas.document;
+    assert_eq!(doc.elements.len(), 5);
+    assert_eq!(
+        doc.z_order,
+        vec![
+            "existing-1".to_string(),
+            c1.element_id.clone(),
+            c2.element_id.clone(),
+            c3.element_id.clone(),
+            c4.element_id.clone(),
+        ]
+    );
+
+    assert_eq!(
+        doc.elements[&c1.element_id]["content"].as_str(),
+        Some("# Architecture\n\nKeep state local.")
+    );
+    assert_eq!(
+        doc.elements[&c2.element_id]["content"].as_str(),
+        Some("Loose thought without heading")
+    );
+    assert_eq!(
+        doc.elements[&c3.element_id]["content"].as_str(),
+        Some("# Solo Heading")
+    );
+    let c4_height = doc.elements[&c4.element_id]["height"].as_f64().unwrap();
+    assert!((160.0..=380.0).contains(&c4_height));
+    assert!(c4_height > 160.0);
+
+    // Assert every pair of elements is non-overlapping with >= 24px clearance
+    let rects: Vec<(String, f64, f64, f64, f64)> = doc
+        .elements
+        .iter()
+        .map(|(id, el)| {
+            (
+                id.clone(),
+                el["x"].as_f64().unwrap(),
+                el["y"].as_f64().unwrap(),
+                el["width"].as_f64().unwrap(),
+                el["height"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+
+    for i in 0..rects.len() {
+        for j in (i + 1)..rects.len() {
+            let (ref id_a, ax, ay, aw, ah) = rects[i];
+            let (ref id_b, bx, by, bw, bh) = rects[j];
+            let overlaps = ax < bx + bw + 24.0
+                && ax + aw + 24.0 > bx
+                && ay < by + bh + 24.0
+                && ay + ah + 24.0 > by;
+            assert!(
+                !overlaps,
+                "Expected non-overlapping clearance between {id_a} and {id_b}, got {:?} vs {:?}",
+                rects[i], rects[j]
+            );
+        }
+    }
 }
