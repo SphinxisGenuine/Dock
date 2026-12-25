@@ -217,3 +217,28 @@ describe("phase 3: sync, arrows, drag payload", () => {
     expect(readHighlightDragData(dt)).toEqual({ assetId: "book", highlightId: "h1", sourceTitle: "The Book" });
   });
 });
+
+describe("phase 4: snips and Markdown export", () => {
+  it("resolves a snip to the page with most overlap, clipped, as fractions", async () => {
+    const { resolveSnipRect } = await import("../src/pdf/snip");
+    const pages: Array<[number, { left: number; top: number; right: number; bottom: number }]> = [
+      [1, { left: 0, top: 0, right: 400, bottom: 600 }],
+      [2, { left: 420, top: 0, right: 820, bottom: 600 }],
+    ];
+    const r = resolveSnipRect({ left: 380, top: 60, right: 620, bottom: 360 }, pages);
+    expect(r).toEqual({ page: 2, x: 0, y: 0.1, w: 0.5, h: 0.5 });
+    expect(resolveSnipRect({ left: 10, top: 10, right: 15, bottom: 15 }, pages)).toBeNull();
+    expect(resolveSnipRect({ left: 900, top: 10, right: 990, bottom: 90 }, pages)).toBeNull();
+  });
+
+  it("creates a Markdown note left of the book card", () => {
+    vi.useFakeTimers();
+    useCanvasStore.setState({ loadState: "ready", document: createEmptyCanvas("b"), past: [], future: [] });
+    useCanvasStore.getState().applyOps({ type: "upsert", element: pdf });
+    const id = useCanvasStore.getState().addHighlightsNote("book", "The Book", "## Highlights: The Book\n\n> q\n");
+    const note = useCanvasStore.getState().document!.elements[id!]!;
+    expect(note.type).toBe("note");
+    expect(note.x + note.width).toBe(pdf.x - 48);
+    expect(note.y).toBe(pdf.y);
+  });
+});

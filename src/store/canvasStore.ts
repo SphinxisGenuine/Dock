@@ -154,6 +154,8 @@ export interface CanvasStoreState {
   addExcerptCard: (highlight: PdfHighlight, sourceTitle: string, opts?: { at?: { x: number; y: number } }) => string | null;
   /** When on, new excerpt cards get an arrow to their book's card. */
   excerptArrows: boolean;
+  /** Put a book's highlights on the canvas as one Markdown note (left of the book card). */
+  addHighlightsNote: (assetId: string, title: string, markdown: string) => string | null;
   setExcerptArrows: (on: boolean) => void;
   applyOps: (ops: CanvasOp | CanvasOp[], opts?: ApplyOpsOptions) => void;
   /** Wrap the current selection in a new frame; returns the frame id. */
@@ -403,6 +405,45 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     } catch {
       // ignore
     }
+  },
+
+  addHighlightsNote(assetId, _title, markdown) {
+    const state = get();
+    const doc = state.document;
+    if (!doc) return null;
+    const width = 380;
+    const height = Math.min(720, Math.max(200, 48 + markdown.split("\n").length * 21));
+    const book = findPdfCard(doc.elements, doc.zOrder, assetId);
+    let x: number;
+    let y: number;
+    if (book) {
+      x = book.x - width - 48;
+      y = book.y;
+    } else {
+      const cam = state.camera;
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+      x = cam.x + vw / (2 * cam.zoom) - width / 2;
+      y = cam.y + vh / (2 * cam.zoom) - height / 2;
+    }
+    const now = new Date().toISOString();
+    const note: CanvasElement = {
+      id: `note-${crypto.randomUUID().slice(0, 8)}`,
+      type: "note",
+      x,
+      y,
+      width,
+      height,
+      opacity: 1,
+      content: markdown,
+      backgroundColor: state.style.noteColor,
+      textColor: state.theme === "dark" ? "#f5f2e8" : "#292524",
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.applyOps({ type: "upsert", element: note });
+    set({ selectedIds: [note.id] });
+    return note.id;
   },
 
   addExcerptCard(highlight, sourceTitle, opts = {}) {

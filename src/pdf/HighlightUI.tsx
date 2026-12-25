@@ -10,6 +10,7 @@ export interface PageHighlightBox {
   y: number;
   w: number;
   h: number;
+  area?: boolean;
 }
 
 /**
@@ -46,14 +47,128 @@ export const HighlightLayer = memo(function HighlightLayer({
             top: `${b.y * 100}%`,
             width: `${b.w * 100}%`,
             height: `${b.h * 100}%`,
-            background: dark ? HIGHLIGHT_COLORS[b.color].fillDark : HIGHLIGHT_COLORS[b.color].fill,
-            borderRadius: 2,
+            background: b.area
+              ? "transparent"
+              : dark
+                ? HIGHLIGHT_COLORS[b.color].fillDark
+                : HIGHLIGHT_COLORS[b.color].fill,
+            border: b.area ? `2px dashed ${HIGHLIGHT_COLORS[b.color].solid}` : undefined,
+            borderRadius: b.area ? 4 : 2,
           }}
         />
       ))}
     </div>
   );
 });
+
+/**
+ * Rubber-band rectangle over the reader stage for area snips. Fixed to the stage's box so the
+ * header stays usable; the wheel still scrolls the stage underneath.
+ */
+export function SnipOverlay({
+  stage,
+  busy,
+  onSnip,
+  onCancel,
+}: {
+  stage: HTMLElement;
+  busy: boolean;
+  onSnip: (rect: { left: number; top: number; right: number; bottom: number }) => void;
+  onCancel: () => void;
+}) {
+  const [box, setBox] = useState(() => stage.getBoundingClientRect());
+  const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+
+  useEffect(() => {
+    const update = () => setBox(stage.getBoundingClientRect());
+    const ro = new ResizeObserver(update);
+    ro.observe(stage);
+    window.addEventListener("resize", update);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", update);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [stage, onCancel]);
+
+  const sel = drag
+    ? {
+        left: Math.min(drag.x0, drag.x1),
+        top: Math.min(drag.y0, drag.y1),
+        right: Math.max(drag.x0, drag.x1),
+        bottom: Math.max(drag.y0, drag.y1),
+      }
+    : null;
+
+  return (
+    <div
+      onPointerDown={(e) => {
+        if (e.button !== 0 || busy) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDrag({ x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY });
+      }}
+      onPointerMove={(e) => {
+        if (drag) setDrag({ ...drag, x1: e.clientX, y1: e.clientY });
+      }}
+      onPointerUp={() => {
+        if (sel) onSnip(sel);
+        setDrag(null);
+      }}
+      onWheel={(e) => stage.scrollBy({ left: e.deltaX, top: e.deltaY })}
+      style={{
+        position: "fixed",
+        left: box.left,
+        top: box.top,
+        width: box.width,
+        height: box.height,
+        zIndex: 70,
+        cursor: busy ? "progress" : "crosshair",
+        background: "rgba(15, 23, 42, 0.08)",
+      }}
+    >
+      <div
+        style={{
+          position: "absolute",
+          top: 10,
+          left: "50%",
+          transform: "translateX(-50%)",
+          padding: "5px 10px",
+          borderRadius: 8,
+          background: "rgba(15, 23, 42, 0.86)",
+          color: "#fff",
+          fontSize: 11.5,
+          fontWeight: 600,
+          pointerEvents: "none",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {busy ? "Adding snip…" : "Drag over a figure or table to snip it · Esc to cancel"}
+      </div>
+      {sel && (
+        <div
+          style={{
+            position: "absolute",
+            left: sel.left - box.left,
+            top: sel.top - box.top,
+            width: sel.right - sel.left,
+            height: sel.bottom - sel.top,
+            border: "2px solid var(--accent)",
+            background: "rgba(37, 99, 235, 0.1)",
+            borderRadius: 3,
+            pointerEvents: "none",
+          }}
+        />
+      )}
+    </div>
+  );
+}
 
 interface Palette {
   surface: string;

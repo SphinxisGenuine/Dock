@@ -15,8 +15,11 @@ import {
   X,
   ZoomIn,
   ZoomOut,
+  Scissors,
 } from "lucide-react";
 import type { HighlightColor, PdfHighlight, PdfReadingState } from "../../shared/canvas";
+import { api } from "../lib/api";
+import { cropPageCanvas, resolveSnipRect } from "./snip";
 import { useCanvasStore } from "../store/canvasStore";
 import { useTabsStore } from "../store/tabsStore";
 import { excerptCardCounts, setHighlightDragData } from "./excerpts";
@@ -25,11 +28,13 @@ import {
   HighlightPopover,
   HighlightsList,
   SelectionToolbar,
+  SnipOverlay,
   type PageHighlightBox,
 } from "./HighlightUI";
 import {
   EMPTY_HIGHLIGHTS,
   cleanExcerptText,
+  highlightsToMarkdown,
   hitTestHighlight,
   rangeToHighlightRects,
   sortHighlights,
@@ -181,7 +186,7 @@ export function PdfReader({
           list = [];
           map.set(r.page, list);
         }
-        list.push({ id: h.id, color: h.color, x: r.x, y: r.y, w: r.w, h: r.h });
+        list.push({ id: h.id, color: h.color, x: r.x, y: r.y, w: r.w, h: r.h, area: h.kind === "area" });
       }
     }
     return map;
@@ -551,6 +556,61 @@ export function PdfReader({
     if (addExcerptCard(h, fileName)) setToast("Added to canvas");
   };
 
+  // ---- Area snips: crop from the page bitmap already on screen (no re-render) ----
+  const [snipMode, setSnipMode] = useState(false);
+  const [snipBusy, setSnipBusy] = useState(false);
+  const cancelSnip = useCallback(() => setSnipMode(false), []);
+
+  const handleSnip = async (sel: { left: number; top: number; right: number; bottom: number }) => {
+    const entries: Array<[number, DOMRect]> = [];
+    for (const [page, el] of pageElsRef.current) entries.push([page, el.getBoundingClientRect()]);
+    const rect = resolveSnipRect(sel, entries);
+    const canvas = rect ? pageElsRef.current.get(rect.page)?.querySelector("canvas") : null;
+    if (!rect || !canvas || canvas.width === 0) {
+      setToast("Drag over a page to snip");
+      return;
+    }
+    setSnipBusy(true);
+    try {
+      const blob = await cropPageCanvas(canvas, rect);
+      if (!blob) throw new Error("crop failed");
+      const meta = await api.uploadAsset(blob, `snip-p${rect.page}.png`);
+      useCanvasStore.getState().applyOps({ type: "addAsset", asset: meta }, { recordHistory: false });
+      const now = new Date().toISOString();
+      const h: PdfHighlight = {
+        id: `hl-${crypto.randomUUID().slice(0, 8)}`,
+        assetId,
+        page: rect.page,
+        rects: [rect],
+        text: "",
+        color: lastColor,
+        kind: "area",
+        imageAssetId: meta.id,
+        createdAt: now,
+        updatedAt: now,
+      };
+      addPdfHighlight(h);
+      sendToCanvas(h);
+      setSnipMode(false);
+    } catch {
+      setToast("Couldn't save the snip");
+    } finally {
+      setSnipBusy(false);
+    }
+  };
+
+  // ---- Markdown export ----
+  const exportMarkdown = (target: "copy" | "note") => {
+    if (highlights.length === 0) return;
+    const md = highlightsToMarkdown(fileName, highlights);
+    if (target === "copy") {
+      copyText(md);
+      setToast("Highlights copied as Markdown");
+    } else if (useCanvasStore.getState().addHighlightsNote(assetId, fileName, md)) {
+      setToast("Highlights note added to canvas");
+    }
+  };
+
   const copyText = (text: string) => {
     void navigator.clipboard?.writeText(text).catch(() => undefined);
   };
@@ -688,6 +748,18 @@ export function PdfReader({
             </button>
           )}
 
+          <button
+            onClick={() => {
+              setPendingSel(null);
+              setActiveHl(null);
+              setSnipMode((v) => !v);
+            }}
+            style={readerBtnStyle(palette, snipMode)}
+            title="Snip an area (figure, table, equation) onto the canvas"
+            aria-pressed={snipMode}
+          >
+            <Scissors size={14} />
+          </button>
           <button onClick={() => adjustZoom(-0.15)} style={readerBtnStyle(palette, false)} title="Zoom out (-)">
             <ZoomOut size={14} />
           </button>
@@ -837,6 +909,24 @@ export function PdfReader({
                 Link new cards to the book with an arrow
               </label>
             )}
+            {sidebarTab === "highlights" && highlights.length > 0 && (
+              <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+                <button
+                  onClick={() => exportMarkdown("note")}
+                  style={{ ...readerBtnStyle(palette, false), width: "auto", flex: 1, padding: "0 8px", fontSize: 11 }}
+                  title="Add all highlights to the canvas as one Markdown note"
+                >
+                  Note on canvas
+                </button>
+                <button
+                  onClick={() => exportMarkdown("copy")}
+                  style={{ ...readerBtnStyle(palette, false), width: "auto", flex: 1, padding: "0 8px", fontSize: 11 }}
+                  title="Copy all highlights as Markdown"
+                >
+                  Copy Markdown
+                </button>
+              </div>
+            )}
             {sidebarTab === "highlights" ? (
               <HighlightsList
                 highlights={sortedHighlights}
@@ -916,6 +1006,9 @@ export function PdfReader({
         </div>
       </div>
 
+      {snipMode && stageRef.current && (
+        <SnipOverlay stage={stageRef.current} busy={snipBusy} onSnip={handleSnip} onCancel={cancelSnip} />
+      )}
       {pendingSel && (
         <SelectionToolbar
           anchor={pendingSel.anchor}
