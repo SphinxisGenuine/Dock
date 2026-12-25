@@ -6,9 +6,12 @@ import {
   type CanvasDocument,
   type CanvasElement,
   type CanvasPreferences,
+  type FrameElement,
   type PdfReadingState,
 } from "../../shared/canvas";
 import { api } from "../lib/api";
+import { getElementBounds, unionBounds } from "../lib/geometry";
+import { FRAME_WRAP_PADDING, findContainingFrame, isFrame } from "../canvas/frames";
 
 export type ToolId =
   | "select"
@@ -21,7 +24,8 @@ export type ToolId =
   | "pen"
   | "eraser"
   | "text"
-  | "note";
+  | "note"
+  | "frame";
 
 export type ThemeMode = "light" | "dark";
 export type SaveStatus = "idle" | "saving" | "saved" | "error";
@@ -133,6 +137,8 @@ export interface CanvasStoreState {
   updatePreferences: (patch: Partial<CanvasPreferences>) => void;
   updatePdfState: (assetId: string, patch: Partial<PdfReadingState>) => void;
   applyOps: (ops: CanvasOp | CanvasOp[], opts?: ApplyOpsOptions) => void;
+  /** Wrap the current selection in a new frame; returns the frame id. */
+  wrapSelectionInFrame: (title?: string) => string | null;
   bringToFront: (ids: string[]) => void;
   sendToBack: (ids: string[]) => void;
   bringForward: (ids: string[]) => void;
@@ -368,11 +374,29 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       if (nextAssets === doc.assets) nextAssets = { ...doc.assets };
     };
 
+    let framesCache: FrameElement[] | null = null;
     for (const op of ops) {
       if (op.type === "upsert") {
         ensureElementsCopy();
-        const exists = nextElements[op.element.id] !== undefined;
-        nextElements[op.element.id] = op.element;
+        const prevEl = nextElements[op.element.id];
+        const exists = prevEl !== undefined;
+        let element = op.element;
+        // Frame membership: new items created inside a frame join it; re-upserts (e.g. while drawing)
+        // keep their existing membership unless the caller sets one (removal always goes through "patch").
+        if (element.type !== "frame" && element.frameId === undefined) {
+          if (exists) {
+            if (prevEl.frameId) element = { ...element, frameId: prevEl.frameId };
+          } else {
+            framesCache ??= Object.values(nextElements).filter(isFrame);
+            if (framesCache.length > 0) {
+              const target = findContainingFrame(element, getElementBounds(element), framesCache);
+              if (target) element = { ...element, frameId: target };
+            }
+          }
+        } else if (element.type === "frame") {
+          framesCache = null;
+        }
+        nextElements[op.element.id] = element;
         touchedIds.add(op.element.id);
         if (!exists) {
           ensureZCopy();
@@ -411,6 +435,13 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           nextZOrder = nextZOrder.filter((id) => !removeSet.has(id));
           nextSelected = nextSelected.filter((id) => !removeSet.has(id));
           mutated = true;
+          // Deleting a frame keeps its contents: release members so they don't point at a missing frame
+          for (const el of Object.values(nextElements)) {
+            if (el.frameId && removeSet.has(el.frameId)) {
+              nextElements[el.id] = { ...el, frameId: undefined };
+              touchedIds.add(el.id);
+            }
+          }
         }
       } else if (op.type === "reorder") {
         nextZOrder = [...op.zOrder];
@@ -482,6 +513,53 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     if (shouldSave) {
       scheduleSave(get);
     }
+  },
+
+  wrapSelectionInFrame(title = "") {
+    const state = get();
+    const doc = state.document;
+    if (!doc) return null;
+    // Frames don't nest: wrap the members of any selected frame instead of the frame itself
+    const memberIds = new Set<string>();
+    for (const id of state.selectedIds) {
+      const el = doc.elements[id];
+      if (!el) continue;
+      if (isFrame(el)) {
+        for (const other of Object.values(doc.elements)) {
+          if (other.frameId === el.id) memberIds.add(other.id);
+        }
+      } else {
+        memberIds.add(id);
+      }
+    }
+    const members = [...memberIds].map((id) => doc.elements[id]!).filter(Boolean);
+    const union = unionBounds(members.map(getElementBounds));
+    if (!union) return null;
+    const now = new Date().toISOString();
+    const pad = FRAME_WRAP_PADDING;
+    const frame = {
+      id: `frame-${crypto.randomUUID().slice(0, 8)}`,
+      type: "frame" as const,
+      x: union.x - pad,
+      y: union.y - pad,
+      width: union.width + pad * 2,
+      height: union.height + pad * 2,
+      opacity: 1,
+      title,
+      color: "gray" as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+    // Members join the new frame unless they already sit in a smaller frame
+    const frames = [...Object.values(doc.elements).filter(isFrame), frame];
+    const ops: CanvasOp[] = [{ type: "upsert", element: frame }];
+    for (const el of members) {
+      const target = findContainingFrame(el, getElementBounds(el), frames);
+      if (target !== el.frameId) ops.push({ type: "patch", id: el.id, patch: { frameId: target } });
+    }
+    state.applyOps(ops);
+    set({ selectedIds: [frame.id] });
+    return frame.id;
   },
 
   bringToFront(ids: string[]) {

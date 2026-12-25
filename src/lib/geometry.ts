@@ -4,6 +4,7 @@ import type {
   CanvasElement,
   ConnectorElement,
 } from "../../shared/canvas";
+import { FRAME_COLLAPSED_HEIGHT } from "../canvas/frames";
 
 export interface Point {
   x: number;
@@ -211,6 +212,9 @@ export function syncBoundConnectors(
 }
 
 export function getElementBounds(el: CanvasElement): Rect {
+  if (el.type === "frame") {
+    return { x: el.x, y: el.y, width: el.width, height: el.collapsed ? FRAME_COLLAPSED_HEIGHT : el.height };
+  }
   if (el.type === "connector") {
     const { start, end, mid, cp } = getConnectorGeometry(el);
     const pad = Math.max(8, (el.strokeWidth ?? 2) * 2.5);
@@ -419,6 +423,20 @@ export function hitTestElement(worldPt: Point, el: CanvasElement, zoom: number):
       if (dist <= threshold) return true;
     }
     return false;
+  }
+
+  if (el.type === "frame") {
+    // Frames sit behind everything: only their border (or a collapsed title bar) is clickable, so
+    // clicks and box-selection inside a frame reach its contents. The title chip is hit-tested by the engine.
+    const b = getElementBounds(el);
+    if (el.collapsed) return pointInRect(worldPt, b, tol);
+    const band = 6 / Math.max(0.25, zoom);
+    return pointInRect(worldPt, b, tol) && !pointInRect(worldPt, {
+      x: b.x + band,
+      y: b.y + band,
+      width: b.width - band * 2,
+      height: b.height - band * 2,
+    });
   }
 
   const bounds = getElementBounds(el);

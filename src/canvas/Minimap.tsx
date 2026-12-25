@@ -1,18 +1,24 @@
-import { useEffect, useRef } from "react";
-import type { CanvasDocument } from "../../shared/canvas";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, Maximize } from "lucide-react";
+import type { CanvasDocument, FrameColor } from "../../shared/canvas";
 import { getElementBounds, unionBounds, type Rect } from "../lib/geometry";
 import { useCanvasStore, type ThemeMode } from "../store/canvasStore";
+import { FRAME_COLORS, computeHiddenIds, frameTitleText } from "./frames";
 
 interface MinimapProps {
   document: CanvasDocument;
   theme: ThemeMode;
   viewportWidth: number;
   viewportHeight: number;
+  /** Double-clicking a frame in the map zooms to it. */
+  onFocusFrame?: (frameId: string) => void;
+  onFitAll?: () => void;
 }
 
-const MAP_W = 192;
-const MAP_H = 128;
-const PAD = 10;
+const MAP_W = 224;
+const MAP_H = 148;
+const PAD = 12;
+const COLLAPSED_KEY = "dock.minimapCollapsed";
 
 interface CachedMapTransform {
   minX: number;
@@ -20,25 +26,82 @@ interface CachedMapTransform {
   scale: number;
 }
 
-export function Minimap({ document, theme, viewportWidth, viewportHeight }: MinimapProps) {
+interface MapItem {
+  type: string;
+  rect: Rect;
+}
+
+interface MapFrame {
+  id: string;
+  rect: Rect;
+  title: string;
+  color: FrameColor;
+}
+
+/** Softer per-type tints so the map reads as structure, not confetti. */
+function itemColor(type: string, theme: ThemeMode): string {
+  const dark = theme === "dark";
+  switch (type) {
+    case "pdf":
+      return dark ? "rgba(251,113,133,0.85)" : "rgba(225,29,72,0.7)";
+    case "link":
+      return dark ? "rgba(96,165,250,0.85)" : "rgba(37,99,235,0.65)";
+    case "note":
+      return dark ? "rgba(251,191,36,0.85)" : "rgba(217,119,6,0.65)";
+    case "image":
+      return dark ? "rgba(192,132,252,0.85)" : "rgba(147,51,234,0.6)";
+    case "file":
+      return dark ? "rgba(34,211,238,0.8)" : "rgba(8,145,178,0.6)";
+    case "text":
+      return dark ? "rgba(52,211,153,0.8)" : "rgba(5,150,105,0.6)";
+    default:
+      return dark ? "rgba(255,255,255,0.38)" : "rgba(15,23,42,0.3)";
+  }
+}
+
+function readCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function Minimap({
+  document,
+  theme,
+  viewportWidth,
+  viewportHeight,
+  onFocusFrame,
+  onFitAll,
+}: MinimapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
-  const draggingRef = useRef(false);
+  const dragRef = useRef<{ offsetX: number; offsetY: number } | null>(null);
   const transformRef = useRef<CachedMapTransform>({ minX: 0, minY: 0, scale: 1 });
+  const vpScreenRef = useRef<Rect>({ x: 0, y: 0, width: 0, height: 0 });
+  const framesRef = useRef<MapFrame[]>([]);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [dragging, setDragging] = useState(false);
+  const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
   const boundsCacheRef = useRef<{
     elementsRef: CanvasDocument["elements"] | null;
-    theme: ThemeMode | null;
-    list: Array<{ type: string; rect: Rect }>;
+    items: MapItem[];
+    frames: MapFrame[];
     union: Rect | null;
-  }>({
-    elementsRef: null,
-    theme: null,
-    list: [],
-    union: null,
-  });
+  }>({ elementsRef: null, items: [], frames: [], union: null });
 
-  // Size main & offscreen canvases once on mount (DPR-aware)
   useEffect(() => {
+    try {
+      window.localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }, [collapsed]);
+
+  // Size main & offscreen canvases (DPR-aware) whenever the map is shown
+  useEffect(() => {
+    if (collapsed) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const canvas = canvasRef.current;
     if (canvas) {
@@ -49,20 +112,29 @@ export function Minimap({ document, theme, viewportWidth, viewportHeight }: Mini
     off.width = MAP_W * dpr;
     off.height = MAP_H * dpr;
     offscreenRef.current = off;
-  }, []);
+    // Force the layer to rebuild for the fresh canvases
+    boundsCacheRef.current.elementsRef = null;
+    return () => {
+      off.width = 0;
+      off.height = 0;
+      offscreenRef.current = null;
+    };
+  }, [collapsed]);
 
-  // Re-render offscreen elements bitmap only when elements/theme/viewport size change (NOT on camera pan/zoom)
+  // Rebuild the element layer only when elements/theme/viewport change; camera moves just recomposite
   useEffect(() => {
-    const drawFrame = () => {
+    let lastTheme: ThemeMode | null = null;
+    const drawMap = () => {
+      const cam = useCanvasStore.getState().camera;
+      if (zoomLabelRef.current) zoomLabelRef.current.textContent = `${Math.round(cam.zoom * 100)}%`;
       const canvas = canvasRef.current;
       const off = offscreenRef.current;
-      if (!canvas || !off) return;
+      if (collapsed || !canvas || !off) return;
       const ctx = canvas.getContext("2d");
       const octx = off.getContext("2d");
       if (!ctx || !octx) return;
 
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const cam = useCanvasStore.getState().camera;
       const vpRect: Rect = {
         x: cam.x,
         y: cam.y,
@@ -70,22 +142,28 @@ export function Minimap({ document, theme, viewportWidth, viewportHeight }: Mini
         height: Math.max(1, viewportHeight / cam.zoom),
       };
 
-      // Cache element bounds in a single pass when elements object changes
       const elementsChanged = boundsCacheRef.current.elementsRef !== document.elements;
-      const themeChanged = boundsCacheRef.current.theme !== theme;
       if (elementsChanged) {
-        const list = Object.values(document.elements).map((el) => ({
-          type: el.type,
-          rect: getElementBounds(el),
-        }));
+        const hidden = computeHiddenIds(document.elements);
+        const items: MapItem[] = [];
+        const frames: MapFrame[] = [];
+        for (const id of document.zOrder) {
+          const el = document.elements[id];
+          if (!el || hidden.has(id)) continue;
+          const rect = getElementBounds(el);
+          if (el.type === "frame") {
+            frames.push({ id, rect, title: frameTitleText(el), color: el.color });
+          } else {
+            items.push({ type: el.type, rect });
+          }
+        }
         boundsCacheRef.current = {
           elementsRef: document.elements,
-          theme,
-          list,
-          union: unionBounds(list.map((i) => i.rect)),
+          items,
+          frames,
+          union: unionBounds([...frames.map((f) => f.rect), ...items.map((i) => i.rect)]),
         };
-      } else if (themeChanged) {
-        boundsCacheRef.current.theme = theme;
+        framesRef.current = frames;
       }
 
       const cached = boundsCacheRef.current;
@@ -105,39 +183,56 @@ export function Minimap({ document, theme, viewportWidth, viewportHeight }: Mini
         Math.abs(prevT.minY - minY) > 0.5 ||
         Math.abs(prevT.scale - scale) > 1e-5;
       transformRef.current = { minX, minY, scale };
+      const themeChanged = lastTheme !== theme;
+      lastTheme = theme;
 
-      // Rebuild offscreen elements layer only when transform, elements, or theme changed
       if (transformChanged || elementsChanged || themeChanged) {
         octx.setTransform(dpr, 0, 0, dpr, 0, 0);
         octx.clearRect(0, 0, MAP_W, MAP_H);
-        for (const item of cached.list) {
-          const b = item.rect;
-          octx.fillStyle =
-            item.type === "pdf"
-              ? "#e11d48"
-              : item.type === "link"
-                ? "#3b82f6"
-                : item.type === "note"
-                  ? "#f59e0b"
-                  : item.type === "text"
-                    ? "#10b981"
-                    : item.type === "image"
-                      ? "#a855f7"
-                      : item.type === "file"
-                        ? "#06b6d4"
-                        : theme === "dark"
-                          ? "rgba(255,255,255,0.42)"
-                          : "rgba(15,23,42,0.34)";
-          octx.fillRect(
-            (b.x - minX) * scale,
-            (b.y - minY) * scale,
-            Math.max(2, b.width * scale),
-            Math.max(2, b.height * scale)
-          );
+        const toMap = (r: Rect) => ({
+          x: (r.x - minX) * scale,
+          y: (r.y - minY) * scale,
+          w: Math.max(2, r.width * scale),
+          h: Math.max(2, r.height * scale),
+        });
+
+        // Frames first: tinted sections with their titles
+        for (const f of cached.frames) {
+          const m = toMap(f.rect);
+          const accent = (FRAME_COLORS[f.color] ?? FRAME_COLORS.gray).accent;
+          octx.beginPath();
+          octx.roundRect(m.x, m.y, m.w, m.h, Math.min(4, m.w / 4, m.h / 4));
+          octx.globalAlpha = theme === "dark" ? 0.16 : 0.1;
+          octx.fillStyle = accent;
+          octx.fill();
+          octx.globalAlpha = 0.75;
+          octx.strokeStyle = accent;
+          octx.lineWidth = 1;
+          octx.stroke();
+          octx.globalAlpha = 1;
+          if (m.w > 34 && m.h > 14) {
+            octx.save();
+            octx.beginPath();
+            octx.rect(m.x, m.y, m.w, m.h);
+            octx.clip();
+            octx.font = `600 8.5px Inter, "Segoe UI", system-ui, sans-serif`;
+            octx.textBaseline = "top";
+            octx.fillStyle = theme === "dark" ? "rgba(231,233,238,0.85)" : "rgba(31,35,40,0.78)";
+            octx.fillText(f.title, m.x + 3, m.y + 3);
+            octx.restore();
+          }
+        }
+
+        for (const item of cached.items) {
+          const m = toMap(item.rect);
+          octx.fillStyle = itemColor(item.type, theme);
+          octx.beginPath();
+          octx.roundRect(m.x, m.y, m.w, m.h, Math.min(1.5, m.w / 2, m.h / 2));
+          octx.fill();
         }
       }
 
-      // Fast composite: blit offscreen elements + draw viewport frame
+      // Composite: element layer, then dim everything outside the viewport
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(off, 0, 0);
@@ -145,76 +240,125 @@ export function Minimap({ document, theme, viewportWidth, viewportHeight }: Mini
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const vx = (vpRect.x - minX) * scale;
       const vy = (vpRect.y - minY) * scale;
-      const vw = Math.max(8, vpRect.width * scale);
-      const vh = Math.max(6, vpRect.height * scale);
-      ctx.fillStyle = "rgba(37, 99, 235, 0.12)";
-      ctx.strokeStyle = "#2563eb";
+      const vw = Math.max(10, vpRect.width * scale);
+      const vh = Math.max(8, vpRect.height * scale);
+      vpScreenRef.current = { x: vx, y: vy, width: vw, height: vh };
+
+      ctx.beginPath();
+      ctx.rect(0, 0, MAP_W, MAP_H);
+      ctx.roundRect(vx, vy, vw, vh, 4);
+      ctx.fillStyle = theme === "dark" ? "rgba(0,0,0,0.38)" : "rgba(15,23,42,0.07)";
+      ctx.fill("evenodd");
+
+      ctx.beginPath();
+      ctx.roundRect(vx, vy, vw, vh, 4);
+      ctx.fillStyle = theme === "dark" ? "rgba(96,165,250,0.08)" : "rgba(37,99,235,0.05)";
+      ctx.fill();
+      ctx.strokeStyle = theme === "dark" ? "#60a5fa" : "#2563eb";
       ctx.lineWidth = 1.5;
-      ctx.fillRect(vx, vy, vw, vh);
-      ctx.strokeRect(vx, vy, vw, vh);
+      ctx.stroke();
     };
 
-    drawFrame();
-
-    // Subscribe imperatively to camera updates without React re-rendering Minimap
+    drawMap();
+    // Subscribe imperatively to camera updates without React re-rendering the Minimap
     return useCanvasStore.subscribe((state, prev) => {
-      if (state.camera !== prev.camera) drawFrame();
+      if (state.camera !== prev.camera) drawMap();
     });
-  }, [document.elements, theme, viewportWidth, viewportHeight]);
+  }, [document.elements, document.zOrder, theme, viewportWidth, viewportHeight, collapsed]);
 
-  const jumpTo = (clientX: number, clientY: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+  const mapPoint = (clientX: number, clientY: number) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    return rect ? { x: clientX - rect.left, y: clientY - rect.top } : { x: 0, y: 0 };
+  };
+
+  // Move the camera so the viewport's top-left lands at (map x - offset, map y - offset)
+  const moveViewport = (mx: number, my: number, offsetX: number, offsetY: number) => {
     const { minX, minY, scale } = transformRef.current;
-    const worldX = sx / scale + minX;
-    const worldY = sy / scale + minY;
     const cam = useCanvasStore.getState().camera;
     useCanvasStore.getState().setCamera({
-      x: worldX - viewportWidth / (2 * cam.zoom),
-      y: worldY - viewportHeight / (2 * cam.zoom),
+      x: (mx - offsetX) / scale + minX,
+      y: (my - offsetY) / scale + minY,
       zoom: cam.zoom,
     });
   };
 
+  const frameAt = (mx: number, my: number): string | null => {
+    const { minX, minY, scale } = transformRef.current;
+    const wx = mx / scale + minX;
+    const wy = my / scale + minY;
+    let best: { id: string; area: number } | null = null;
+    for (const f of framesRef.current) {
+      const r = f.rect;
+      if (wx >= r.x && wx <= r.x + r.width && wy >= r.y && wy <= r.y + r.height) {
+        const area = r.width * r.height;
+        if (!best || area < best.area) best = { id: f.id, area };
+      }
+    }
+    return best?.id ?? null;
+  };
+
   return (
-    <div
-      style={{
-        position: "absolute",
-        bottom: 16,
-        right: 16,
-        width: MAP_W,
-        height: MAP_H,
-        borderRadius: 10,
-        background: "var(--bg-surface)",
-        backdropFilter: "blur(10px)",
-        boxShadow: "var(--shadow-md)",
-        overflow: "hidden",
-        zIndex: 25,
-      }}
-    >
-      <canvas
-        ref={canvasRef}
-        style={{ width: MAP_W, height: MAP_H, display: "block", cursor: "pointer" }}
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          draggingRef.current = true;
-          jumpTo(e.clientX, e.clientY);
-        }}
-        onPointerMove={(e) => {
-          if (!draggingRef.current) return;
-          e.stopPropagation();
-          jumpTo(e.clientX, e.clientY);
-        }}
-        onPointerUp={() => {
-          draggingRef.current = false;
-        }}
-        onPointerLeave={() => {
-          draggingRef.current = false;
-        }}
-      />
+    <div className={`minimap ${collapsed ? "collapsed" : ""}`}>
+      <div className="minimap-header">
+        <span className="minimap-label">Overview</span>
+        <span ref={zoomLabelRef} className="minimap-zoom" />
+        {onFitAll && (
+          <button className="minimap-btn" onClick={onFitAll} title="Fit everything (Shift+1)" aria-label="Fit everything">
+            <Maximize size={12} />
+          </button>
+        )}
+        <button
+          className="minimap-btn"
+          onClick={() => setCollapsed((v) => !v)}
+          title={collapsed ? "Show overview" : "Hide overview"}
+          aria-label={collapsed ? "Show overview" : "Hide overview"}
+        >
+          {collapsed ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+        </button>
+      </div>
+      {!collapsed && (
+        <canvas
+          ref={canvasRef}
+          className="minimap-canvas"
+          style={{ cursor: dragging ? "grabbing" : "grab" }}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            const p = mapPoint(e.clientX, e.clientY);
+            const vp = vpScreenRef.current;
+            const inside = p.x >= vp.x && p.x <= vp.x + vp.width && p.y >= vp.y && p.y <= vp.y + vp.height;
+            // Grab the viewport where it was pressed; clicking elsewhere centres it there first
+            const offset = inside
+              ? { offsetX: p.x - vp.x, offsetY: p.y - vp.y }
+              : { offsetX: vp.width / 2, offsetY: vp.height / 2 };
+            dragRef.current = offset;
+            setDragging(true);
+            if (!inside) moveViewport(p.x, p.y, offset.offsetX, offset.offsetY);
+          }}
+          onPointerMove={(e) => {
+            const d = dragRef.current;
+            if (!d) return;
+            e.stopPropagation();
+            const p = mapPoint(e.clientX, e.clientY);
+            moveViewport(p.x, p.y, d.offsetX, d.offsetY);
+          }}
+          onPointerUp={(e) => {
+            dragRef.current = null;
+            setDragging(false);
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+          }}
+          onPointerCancel={() => {
+            dragRef.current = null;
+            setDragging(false);
+          }}
+          onDoubleClick={(e) => {
+            if (!onFocusFrame) return;
+            const p = mapPoint(e.clientX, e.clientY);
+            const id = frameAt(p.x, p.y);
+            if (id) onFocusFrame(id);
+          }}
+        />
+      )}
     </div>
   );
 }

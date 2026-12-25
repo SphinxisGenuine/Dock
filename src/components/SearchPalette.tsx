@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, File, Link2, Search, StickyNote, Type, X } from "lucide-react";
+import { BookOpen, File, Frame, Link2, Search, StickyNote, Type, X } from "lucide-react";
 import type { CanvasElement } from "../../shared/canvas";
 
 export interface SearchResultItem {
@@ -12,8 +12,23 @@ export interface SearchResultItem {
 
 export function buildSearchIndex(elements: Record<string, CanvasElement>): SearchResultItem[] {
   const items: SearchResultItem[] = [];
+  const memberCounts = new Map<string, number>();
   for (const el of Object.values(elements)) {
-    if (el.type === "text") {
+    if (el.frameId) memberCounts.set(el.frameId, (memberCounts.get(el.frameId) ?? 0) + 1);
+  }
+  for (const el of Object.values(elements)) {
+    if (el.type === "frame") {
+      // Frames are listed first so typing a section name jumps straight to it
+      const title = el.title.trim() || "Untitled frame";
+      const count = memberCounts.get(el.id) ?? 0;
+      items.unshift({
+        id: el.id,
+        type: el.type,
+        title,
+        subtitle: `Frame · ${count} item${count === 1 ? "" : "s"}${el.collapsed ? " · collapsed" : ""}`,
+        searchText: `${title} frame section`.toLowerCase(),
+      });
+    } else if (el.type === "text") {
       const label = el.text.trim() || "Empty text";
       items.push({
         id: el.id,
@@ -123,6 +138,8 @@ export function SearchPalette({ open, elements, onClose, onSelect }: SearchPalet
         return <StickyNote size={15} />;
       case "text":
         return <Type size={15} />;
+      case "frame":
+        return <Frame size={15} />;
       default:
         return <File size={15} />;
     }

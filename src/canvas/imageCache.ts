@@ -66,6 +66,23 @@ export class ImageCache {
     return null;
   }
 
+  /** Load (or reuse) an image tier and resolve once it is ready; null on error or timeout. */
+  load(assetId: string, tier: ImageTier, timeoutMs = 4000): Promise<HTMLImageElement | null> {
+    this.request(assetId, tier);
+    const entry = this.entries.get(`${assetId}:${tier}`);
+    if (!entry) return Promise.resolve(null);
+    if (entry.status === "ready") return Promise.resolve(entry.img);
+    if (entry.status === "error") return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), timeoutMs);
+      entry.img
+        .decode()
+        .then(() => resolve(entry.img))
+        .catch(() => resolve(null))
+        .finally(() => clearTimeout(timer));
+    });
+  }
+
   private request(assetId: string, tier: ImageTier): void {
     const key = `${assetId}:${tier}`;
     if (this.entries.has(key)) return;

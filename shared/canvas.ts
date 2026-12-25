@@ -36,7 +36,8 @@ export type ElementType =
   | "link"
   | "image"
   | "pdf"
-  | "file";
+  | "file"
+  | "frame";
 
 export interface BaseElement {
   id: string;
@@ -47,6 +48,8 @@ export interface BaseElement {
   height: number;
   rotation?: number; // reserved; default 0
   opacity: number; // 0..1
+  /** Id of the frame this element belongs to (moves with it, hidden when it is collapsed). */
+  frameId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -153,6 +156,17 @@ export interface PdfElement extends BaseElement {
   pageCount: number;
 }
 
+export type FrameColor = "gray" | "blue" | "green" | "yellow" | "red" | "purple";
+
+/** Titled section that groups part of the canvas. Members reference it via `frameId`. */
+export interface FrameElement extends BaseElement {
+  type: "frame";
+  title: string;
+  color: FrameColor;
+  /** Collapsed frames render as a compact title bar and hide their members. */
+  collapsed?: boolean;
+}
+
 export interface FileElement extends BaseElement {
   type: "file";
   assetId: string;
@@ -170,7 +184,8 @@ export type CanvasElement =
   | LinkElement
   | ImageElement
   | PdfElement
-  | FileElement;
+  | FileElement
+  | FrameElement;
 
 export interface AssetMeta {
   id: string;

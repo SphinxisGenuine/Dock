@@ -5,14 +5,20 @@ import {
   ArrowUpRight,
   ArrowUpToLine,
   Bold,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Circle,
   Diamond,
   Eraser,
+  Focus,
+  Frame,
   Hand,
+  ImageDown,
   Italic,
   Minus,
   MousePointer2,
   PenTool,
+  Pencil,
   Plus,
   Redo2,
   Square,
@@ -22,7 +28,8 @@ import {
   Undo2,
   Wand2,
 } from "lucide-react";
-import type { TextElement } from "../../shared/canvas";
+import type { FrameColor, FrameElement, TextElement } from "../../shared/canvas";
+import { FRAME_COLORS, FRAME_COLOR_ORDER } from "../canvas/frames";
 import { measureTextBox } from "./TextEditorOverlay";
 import { useCanvasStore, type ToolId } from "../store/canvasStore";
 
@@ -38,6 +45,7 @@ const TOOLS: Array<{ id: ToolId; label: string; key: string; icon: typeof Square
   { id: "eraser", label: "Eraser", key: "E", icon: Eraser },
   { id: "text", label: "Text", key: "T", icon: Type },
   { id: "note", label: "Sticky note", key: "N", icon: StickyNote },
+  { id: "frame", label: "Frame", key: "F", icon: Frame },
 ];
 
 const STROKE_COLORS = ["#1f2328", "#e8eaed", "#2563eb", "#dc2626", "#16a34a", "#ea580c", "#9333ea"];
@@ -47,7 +55,12 @@ const NOTE_COLORS_DARK = ["#2d2a1e", "#1b2b22", "#1b2538", "#301f2b", "#261f33"]
 
 const DRAWING_TOOLS = new Set<ToolId>(["rectangle", "ellipse", "diamond", "arrow", "line", "pen", "text", "note"]);
 
-export function Toolbar() {
+interface ToolbarProps {
+  onZoomToFrame?: (frameId: string) => void;
+  onExportFrame?: (frameId: string) => void;
+}
+
+export function Toolbar({ onZoomToFrame, onExportFrame }: ToolbarProps = {}) {
   const activeTool = useCanvasStore((s) => s.activeTool);
   const style = useCanvasStore((s) => s.style);
   const theme = useCanvasStore((s) => s.theme);
@@ -63,6 +76,8 @@ export function Toolbar() {
   const bringForward = useCanvasStore((s) => s.bringForward);
   const sendBackward = useCanvasStore((s) => s.sendBackward);
   const undo = useCanvasStore((s) => s.undo);
+  const setEditingId = useCanvasStore((s) => s.setEditingId);
+  const wrapSelectionInFrame = useCanvasStore((s) => s.wrapSelectionInFrame);
   const redo = useCanvasStore((s) => s.redo);
 
   const selectedElements = document
@@ -71,7 +86,16 @@ export function Toolbar() {
   const hasStyledSelection = selectedElements.some(
     (el) => el && (el.type === "shape" || el.type === "connector" || el.type === "stroke" || el.type === "text" || el.type === "note")
   );
-  const showStyleBar = DRAWING_TOOLS.has(activeTool) || selectedIds.length > 0;
+  const selectedFrames = selectedElements.filter((el): el is FrameElement => el?.type === "frame");
+  const onlyFramesSelected = selectedElements.length > 0 && selectedFrames.length === selectedElements.length;
+  const showStyleBar = DRAWING_TOOLS.has(activeTool) || (selectedIds.length > 0 && !onlyFramesSelected);
+  const singleFrame = selectedFrames.length === 1 ? selectedFrames[0]! : null;
+  const allCollapsed = selectedFrames.length > 0 && selectedFrames.every((f) => f.collapsed);
+
+  const patchFrames = (patch: Partial<FrameElement>) => {
+    if (selectedFrames.length === 0) return;
+    applyOps(selectedFrames.map((f) => ({ type: "patch" as const, id: f.id, patch })));
+  };
   const showAppearanceControls = DRAWING_TOOLS.has(activeTool) || hasStyledSelection;
   const showNoteSwatches =
     activeTool === "note" || selectedElements.some((el) => el?.type === "note");
@@ -136,6 +160,66 @@ export function Toolbar() {
 
   return (
     <div className="toolbar-wrap">
+      {selectedFrames.length > 0 && (
+        <div className="toolbar-pill" style={{ gap: 6, padding: "5px 9px" }} aria-label="Frame options">
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-secondary)", padding: "0 2px" }}>
+            {singleFrame ? "Frame" : `${selectedFrames.length} frames`}
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            {FRAME_COLOR_ORDER.map((c: FrameColor) => (
+              <button
+                key={c}
+                className={`swatch-btn ${selectedFrames.every((f) => f.color === c) ? "active" : ""}`}
+                style={{ background: FRAME_COLORS[c].accent }}
+                onClick={() => patchFrames({ color: c })}
+                title={`${c[0]!.toUpperCase()}${c.slice(1)} frame`}
+                aria-label={`${c} frame colour`}
+              />
+            ))}
+          </div>
+          <div className="toolbar-divider" />
+          {singleFrame && (
+            <button className="icon-btn" onClick={() => setEditingId(singleFrame.id)} title="Rename frame (double-click title)">
+              <Pencil size={14} />
+            </button>
+          )}
+          <button
+            className={`icon-btn ${allCollapsed ? "active" : ""}`}
+            onClick={() => patchFrames({ collapsed: !allCollapsed })}
+            title={allCollapsed ? "Expand frame" : "Collapse frame (hide its contents)"}
+          >
+            {allCollapsed ? <ChevronsUpDown size={15} /> : <ChevronsDownUp size={15} />}
+          </button>
+          {singleFrame && onZoomToFrame && (
+            <button className="icon-btn" onClick={() => onZoomToFrame(singleFrame.id)} title="Zoom to frame (Shift+2)">
+              <Focus size={15} />
+            </button>
+          )}
+          {singleFrame && onExportFrame && (
+            <button className="icon-btn" onClick={() => onExportFrame(singleFrame.id)} title="Export frame as PNG">
+              <ImageDown size={15} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {selectedIds.length > 0 && selectedFrames.length === 0 && activeTool === "select" && (
+        <div className="toolbar-pill" style={{ padding: "4px 6px" }}>
+          <button
+            className="pill-btn"
+            onClick={() => {
+              const id = wrapSelectionInFrame();
+              if (id) setEditingId(id);
+            }}
+            title="Group the selection in a titled frame (Ctrl+Alt+G)"
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+          >
+            <Frame size={13} />
+            Frame selection
+          </button>
+        </div>
+      )}
+
       {showStyleBar && (
         <div className="toolbar-pill" style={{ gap: 6, padding: "5px 9px" }}>
           {showAppearanceControls && (

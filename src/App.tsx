@@ -12,6 +12,8 @@ import { NoteCardOverlay } from "./components/NoteCardOverlay";
 import { PdfCardOverlay } from "./components/PdfCardOverlay";
 import { SearchPalette } from "./components/SearchPalette";
 import { TextEditorOverlay } from "./components/TextEditorOverlay";
+import { FrameTitleEditor } from "./components/FrameTitleEditor";
+import { FramesPanel } from "./components/FramesPanel";
 import { Toolbar } from "./components/Toolbar";
 import { TopBar } from "./components/TopBar";
 import { getConnectorGeometry } from "./lib/geometry";
@@ -181,6 +183,23 @@ export function App() {
   };
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const editingEl = editingId && canvasDoc ? canvasDoc.elements[editingId] : undefined;
+  const editingFrame = editingEl?.type === "frame" ? editingEl : null;
+
+  const exportFrame = async (frameId: string) => {
+    const blob = await engine.exportFrameAsPng(frameId);
+    if (!blob) return;
+    const frame = canvasDoc?.elements[frameId];
+    const base = (frame?.type === "frame" && frame.title.trim()) || "frame";
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${base.replace(/[\\/:*?"<>|]+/g, "-").slice(0, 80)}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
   const activePdfTab = pdfTabs.find((t) => t.assetId === activeTabId) ?? null;
   const showMinimap = canvasDoc?.preferences.showMinimap ?? true;
 
@@ -361,9 +380,13 @@ export function App() {
                   );
                 }}
               >
-                <Toolbar />
+                <Toolbar onZoomToFrame={(id) => engine.zoomToFrame(id)} onExportFrame={exportFrame} />
+                {canvasDoc && <FramesPanel elements={canvasDoc.elements} onJump={(id) => engine.zoomToFrame(id)} />}
+                {editingFrame && <FrameTitleEditor key={editingFrame.id} frame={editingFrame} />}
                 {showMinimap && canvasDoc && (
                   <Minimap
+                    onFocusFrame={(id) => engine.zoomToFrame(id)}
+                    onFitAll={() => engine.fitToContent()}
                     document={canvasDoc}
                     theme={theme}
                     viewportWidth={vpSize.width}

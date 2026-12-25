@@ -8,6 +8,7 @@ import type {
   CanvasElement,
   ConnectorBinding,
   ConnectorElement,
+  FrameElement,
   NoteElement,
   ShapeElement,
   StrokeElement,
@@ -41,6 +42,18 @@ import {
   type Rect,
 } from "../lib/geometry";
 import { useCanvasStore, type ThemeMode, type ToolId } from "../store/canvasStore";
+import {
+  FRAME_COLLAPSED_HEIGHT,
+  FRAME_COLORS,
+  FRAME_DEFAULT_HEIGHT,
+  FRAME_DEFAULT_WIDTH,
+  FRAME_TITLE_FONT_PX,
+  computeHiddenIds,
+  computeMembershipPatches,
+  frameTitleText,
+  getFrameTitleRect,
+  isFrame,
+} from "./frames";
 import { ImageCache } from "./imageCache";
 import { RoughDrawableCache } from "./roughCache";
 import { SpatialIndex } from "./spatialIndex";
@@ -58,7 +71,14 @@ type InteractionState =
   | { mode: "idle" }
   | { mode: "pan"; startScreen: Point; startCamera: CameraState }
   | { mode: "marquee"; startWorld: Point; currentWorld: Point; additive: boolean; baseSelection: string[] }
-  | { mode: "move"; startWorld: Point; initialRects: Map<string, { x: number; y: number }>; coalesceKey: string }
+  | {
+      mode: "move";
+      startWorld: Point;
+      initialRects: Map<string, { x: number; y: number }>;
+      coalesceKey: string;
+      moved?: boolean;
+    }
+  | { mode: "draw-frame"; id: string; startWorld: Point; created: boolean }
   | {
       mode: "resize";
       id: string;
@@ -105,6 +125,7 @@ type InteractionState =
     };
 
 const OVERSCAN_PX = 240;
+const FRAME_TITLE_FONT = `600 ${FRAME_TITLE_FONT_PX}px Inter, "Segoe UI", system-ui, sans-serif`;
 
 function randomSeed(): number {
   return Math.floor(Math.random() * 2147483647) + 1;
@@ -182,6 +203,12 @@ export class CanvasEngine {
   private spaceHeld = false;
   private highlightId: string | null = null;
   private highlightUntil = 0;
+  /** Frame ids in z-order (back to front). */
+  private frameIds: string[] = [];
+  /** Members of collapsed frames (and connectors attached to them): not drawn, not hit-testable. */
+  private hiddenIds = new Set<string>();
+  private readonly frameMemberCounts = new Map<string, number>();
+  private readonly titleWidthCache = new Map<string, number>();
 
   private onVisibleChange: ((ids: string[]) => void) | null = null;
 
@@ -277,22 +304,103 @@ export class CanvasEngine {
     const prevElements = this.snapshot?.document.elements;
     const prevZ = this.snapshot?.document.zOrder;
     this.snapshot = snapshot;
-    if (prevElements !== snapshot.document.elements) {
+    const elementsChanged = prevElements !== snapshot.document.elements;
+    if (elementsChanged) {
       this.spatialIndex.sync(snapshot.document.elements);
     }
-    if (prevZ !== snapshot.document.zOrder || this.zOrderRef !== snapshot.document.zOrder) {
+    const zChanged = prevZ !== snapshot.document.zOrder || this.zOrderRef !== snapshot.document.zOrder;
+    if (zChanged) {
       this.zOrderRef = snapshot.document.zOrder;
       this.zIndexMap.clear();
       for (let i = 0; i < snapshot.document.zOrder.length; i += 1) {
         this.zIndexMap.set(snapshot.document.zOrder[i]!, i);
       }
     }
+    if (elementsChanged || zChanged) this.syncFrames(snapshot.document);
     this.updateVisibleIds();
     this.scheduleRender();
   }
 
   getVisibleIds(): string[] {
     return this.visibleIds;
+  }
+
+  private syncFrames(doc: CanvasDocument): void {
+    this.frameIds = doc.zOrder.filter((id) => doc.elements[id]?.type === "frame");
+    this.hiddenIds = this.frameIds.length > 0 ? computeHiddenIds(doc.elements) : new Set();
+    // Items hidden by collapsing a frame shouldn't stay selected (they could be deleted unseen)
+    const selectedIds = this.snapshot?.selectedIds ?? [];
+    if (this.hiddenIds.size > 0 && selectedIds.some((id) => this.hiddenIds.has(id))) {
+      const visible = selectedIds.filter((id) => !this.hiddenIds.has(id));
+      queueMicrotask(() => useCanvasStore.getState().select(visible));
+    }
+    this.frameMemberCounts.clear();
+    if (this.frameIds.length > 0) {
+      for (const el of Object.values(doc.elements)) {
+        if (el.frameId) this.frameMemberCounts.set(el.frameId, (this.frameMemberCounts.get(el.frameId) ?? 0) + 1);
+      }
+    }
+  }
+
+  /** Number of elements that belong to a frame. */
+  getFrameMemberCount(frameId: string): number {
+    return this.frameMemberCounts.get(frameId) ?? 0;
+  }
+
+  /** Zoom the camera to fit a frame (and briefly highlight it). */
+  zoomToFrame(id: string): void {
+    this.focusElement(id);
+  }
+
+  /** Zoom the camera to fit the current selection. */
+  zoomToSelection(): void {
+    const snap = this.snapshot;
+    if (!snap || snap.selectedIds.length === 0) return;
+    if (snap.selectedIds.length === 1) {
+      this.focusElement(snap.selectedIds[0]!);
+      return;
+    }
+    const rects: Rect[] = [];
+    for (const id of snap.selectedIds) {
+      const el = snap.document.elements[id];
+      if (el) rects.push(getElementBounds(el));
+    }
+    const union = unionBounds(rects);
+    if (!union) return;
+    const pad = 80;
+    const zoom = Math.min(
+      1.5,
+      Math.max(
+        0.1,
+        Math.min(this.width / Math.max(1, union.width + pad * 2), this.height / Math.max(1, union.height + pad * 2))
+      )
+    );
+    useCanvasStore.getState().setCamera({
+      x: union.x + union.width / 2 - this.width / (2 * zoom),
+      y: union.y + union.height / 2 - this.height / (2 * zoom),
+      zoom,
+    });
+  }
+
+  private measureFrameTitle(text: string): number {
+    const cached = this.titleWidthCache.get(text);
+    if (cached !== undefined) return cached;
+    const ctx = this.hudCtx ?? this.ctx;
+    let width = text.length * 7;
+    if (ctx) {
+      ctx.save();
+      ctx.font = FRAME_TITLE_FONT;
+      width = ctx.measureText(text).width;
+      ctx.restore();
+    }
+    if (this.titleWidthCache.size > 500) this.titleWidthCache.clear();
+    this.titleWidthCache.set(text, width);
+    return width;
+  }
+
+  private frameTitleRect(frame: FrameElement, zoom: number): Rect {
+    // +12px leaves room for the colour dot in front of the title
+    return getFrameTitleRect(frame, zoom, this.measureFrameTitle(frameTitleText(frame)) + 12);
   }
 
   worldToScreen(pt: Point): Point {
@@ -416,7 +524,8 @@ export class CanvasEngine {
     if (!this.snapshot) return;
     const vp = this.getViewportWorldRect();
     // O(log n + k) query + O(k log k) sort over visible hits only (never scans full zOrder)
-    const hits = this.spatialIndex.queryRect(vp);
+    let hits = this.spatialIndex.queryRect(vp);
+    if (this.hiddenIds.size > 0) hits = hits.filter((id) => !this.hiddenIds.has(id));
     hits.sort((a, b) => (this.zIndexMap.get(a) ?? 0) - (this.zIndexMap.get(b) ?? 0));
     if (
       hits.length !== this.visibleIds.length ||
@@ -457,9 +566,17 @@ export class CanvasEngine {
     ctx.scale(cam.zoom, cam.zoom);
     ctx.translate(-cam.x, -cam.y);
 
+    // Frames always sit behind every other element, whatever their z-order
+    if (this.frameIds.length > 0) {
+      for (const id of this.visibleIds) {
+        const el = doc.elements[id];
+        if (el?.type === "frame") this.drawFrameBody(ctx, el, theme, cam.zoom);
+      }
+    }
+
     for (const id of this.visibleIds) {
       const el = doc.elements[id];
-      if (!el) continue;
+      if (!el || el.type === "frame") continue;
 
       const isErasing = erasingSet?.has(id) ?? false;
       ctx.save();
@@ -556,7 +673,12 @@ export class CanvasEngine {
       if (onlyEl?.type === "connector") {
         this.drawConnectorHandles(hud, onlyEl, cam.zoom);
       } else {
-        this.drawSelectionBox(hud, selectedBounds[0]!, cam.zoom, onlyEl?.type !== "stroke");
+        this.drawSelectionBox(
+          hud,
+          selectedBounds[0]!,
+          cam.zoom,
+          onlyEl?.type !== "stroke" && !(onlyEl?.type === "frame" && onlyEl.collapsed)
+        );
         if (onlyEl && isConnectableElement(onlyEl)) {
           this.drawConnectionAnchors(hud, onlyEl, cam.zoom, null);
         }
@@ -616,6 +738,100 @@ export class CanvasEngine {
       hud.restore();
     }
 
+    hud.restore();
+
+    if (this.frameIds.length > 0) this.drawFrameTitles(hud, doc, cam, theme, selectedIds, editingId);
+  }
+
+  private drawFrameBody(
+    ctx: CanvasRenderingContext2D,
+    el: FrameElement,
+    theme: ThemeMode,
+    zoom: number
+  ): void {
+    const swatch = FRAME_COLORS[el.color] ?? FRAME_COLORS.gray;
+    const h = el.collapsed ? FRAME_COLLAPSED_HEIGHT : el.height;
+    const radius = Math.max(0, Math.min(12, el.width / 8, h / 4));
+    ctx.save();
+    ctx.globalAlpha = el.opacity;
+    ctx.beginPath();
+    ctx.roundRect(el.x, el.y, el.width, h, radius);
+    ctx.fillStyle = theme === "dark" ? swatch.fillDark : swatch.fillLight;
+    ctx.fill();
+    ctx.strokeStyle = swatch.accent;
+    ctx.globalAlpha = el.opacity * (el.collapsed ? 0.75 : 0.45);
+    ctx.lineWidth = Math.max(1 / zoom, 1.25 / zoom);
+    if (el.collapsed) ctx.setLineDash([6 / zoom, 4 / zoom]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Title chips at a constant on-screen size (readable at any zoom), drawn above cards. */
+  private drawFrameTitles(
+    hud: CanvasRenderingContext2D,
+    doc: CanvasDocument,
+    cam: CameraState,
+    theme: ThemeMode,
+    selectedIds: string[],
+    editingId: string | null
+  ): void {
+    const selected = new Set(selectedIds);
+    hud.save();
+    hud.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    hud.font = FRAME_TITLE_FONT;
+    hud.textBaseline = "middle";
+    for (const id of this.frameIds) {
+      const el = doc.elements[id];
+      if (!el || el.type !== "frame") continue;
+      // Skip titles for frames too small on screen to read
+      if (el.width * cam.zoom < 36) continue;
+      const swatch = FRAME_COLORS[el.color] ?? FRAME_COLORS.gray;
+
+      // Collapsed: summarize hidden content inside the bar
+      if (el.collapsed) {
+        const barH = FRAME_COLLAPSED_HEIGHT * cam.zoom;
+        const bx = (el.x - cam.x) * cam.zoom;
+        const by = (el.y - cam.y) * cam.zoom;
+        if (barH >= 18 && bx < this.width && by < this.height && bx + el.width * cam.zoom > 0 && by + barH > 0) {
+          const count = this.frameMemberCounts.get(id) ?? 0;
+          hud.save();
+          hud.beginPath();
+          hud.rect(bx, by, el.width * cam.zoom, barH);
+          hud.clip();
+          hud.fillStyle = theme === "dark" ? "rgba(231,233,238,0.7)" : "rgba(31,35,40,0.62)";
+          hud.fillText(`\u25B8 ${count} item${count === 1 ? "" : "s"} \u00B7 collapsed`, bx + 12, by + barH / 2);
+          hud.restore();
+        }
+      }
+
+      if (id === editingId) continue;
+      const tr = this.frameTitleRect(el, cam.zoom);
+      const sx = (tr.x - cam.x) * cam.zoom;
+      const sy = (tr.y - cam.y) * cam.zoom;
+      const sw = tr.width * cam.zoom;
+      const sh = tr.height * cam.zoom;
+      if (sx > this.width || sy > this.height || sx + sw < 0 || sy + sh < 0) continue;
+      const isSel = selected.has(id);
+      hud.beginPath();
+      hud.roundRect(sx, sy, sw, sh, 6);
+      hud.fillStyle = isSel ? swatch.accent : theme === "dark" ? "rgba(28,30,36,0.92)" : "rgba(255,255,255,0.94)";
+      hud.fill();
+      hud.lineWidth = 1;
+      hud.strokeStyle = isSel ? swatch.accent : theme === "dark" ? "rgba(255,255,255,0.12)" : "rgba(15,23,42,0.12)";
+      hud.stroke();
+
+      hud.save();
+      hud.beginPath();
+      hud.rect(sx, sy, sw, sh);
+      hud.clip();
+      hud.fillStyle = isSel ? "rgba(255,255,255,0.92)" : swatch.accent;
+      hud.beginPath();
+      hud.arc(sx + 11, sy + sh / 2, 3.5, 0, Math.PI * 2);
+      hud.fill();
+      hud.fillStyle = isSel ? "#ffffff" : theme === "dark" ? "#e7e9ee" : "#1f2328";
+      hud.fillText(frameTitleText(el), sx + 20, sy + sh / 2 + 0.5);
+      hud.restore();
+    }
     hud.restore();
   }
 
@@ -954,20 +1170,36 @@ export class CanvasEngine {
     if (!snap) return null;
     const candidates = new Set(this.spatialIndex.queryPoint(worldPt, 10 / snap.camera.zoom));
     const { zOrder, elements } = snap.document;
+    const zoom = snap.camera.zoom;
+    // Frame title chips are drawn on the top HUD layer, so they win over everything
+    for (let i = this.frameIds.length - 1; i >= 0; i -= 1) {
+      const frame = elements[this.frameIds[i]!];
+      if (frame?.type !== "frame" || frame.width * zoom < 36) continue;
+      const tr = this.frameTitleRect(frame, zoom);
+      if (worldPt.x >= tr.x && worldPt.x <= tr.x + tr.width && worldPt.y >= tr.y && worldPt.y <= tr.y + tr.height) {
+        return frame;
+      }
+    }
     // Selected DOM cards are drawn above other cards (see App overlay z-index), so hit-test them first
     // to keep clicks consistent with what is visible on screen.
     const selected = new Set(snap.selectedIds);
     for (const preferSelected of [true, false]) {
       for (let i = zOrder.length - 1; i >= 0; i -= 1) {
         const id = zOrder[i]!;
-        if (!candidates.has(id)) continue;
+        if (!candidates.has(id) || this.hiddenIds.has(id)) continue;
         const el = elements[id];
-        if (!el) continue;
+        if (!el || el.type === "frame") continue;
         if (preferSelected && !(selected.has(id) && isDomCardElement(el))) continue;
-        if (hitTestElement(worldPt, el, snap.camera.zoom)) {
+        if (hitTestElement(worldPt, el, zoom)) {
           return el;
         }
       }
+    }
+    // Frames are behind everything: their border / collapsed bar is checked last
+    for (let i = this.frameIds.length - 1; i >= 0; i -= 1) {
+      const id = this.frameIds[i]!;
+      const el = elements[id];
+      if (el && candidates.has(id) && hitTestElement(worldPt, el, zoom)) return el;
     }
     return null;
   }
@@ -984,7 +1216,7 @@ export class CanvasEngine {
     const worldPt = screenToWorld(this.localPoint(e), snap.camera);
     const hit = this.topHitElement(worldPt);
     if (!hit) return;
-    if (hit.type === "text" || hit.type === "note") {
+    if (hit.type === "text" || hit.type === "note" || hit.type === "frame") {
       const store = useCanvasStore.getState();
       store.select([hit.id]);
       store.setEditingId(hit.id);
@@ -1030,6 +1262,17 @@ export class CanvasEngine {
         mode: "draw-shape",
         id: `shape-${crypto.randomUUID().slice(0, 8)}`,
         kind: tool,
+        startWorld: worldPt,
+        created: false,
+      };
+      return;
+    }
+
+    // Frame creation (drag a rectangle, or click for a default-sized frame)
+    if (tool === "frame") {
+      this.interaction = {
+        mode: "draw-frame",
+        id: `frame-${crypto.randomUUID().slice(0, 8)}`,
         startWorld: worldPt,
         created: false,
       };
@@ -1165,7 +1408,12 @@ export class CanvasEngine {
         }
       }
 
-      if (selEl && selEl.type !== "stroke" && selEl.type !== "connector") {
+      if (
+        selEl &&
+        selEl.type !== "stroke" &&
+        selEl.type !== "connector" &&
+        !(selEl.type === "frame" && selEl.collapsed)
+      ) {
         const b = getElementBounds(selEl);
         const pad = 4 / snap.camera.zoom;
         const handle = hitTestHandle(
@@ -1204,6 +1452,15 @@ export class CanvasEngine {
       for (const id of nextSelected) {
         const el = snap.document.elements[id];
         if (el) initialRects.set(id, { x: el.x, y: el.y });
+      }
+      // Dragging a frame carries everything inside it
+      const draggedFrames = new Set(nextSelected.filter((id) => snap.document.elements[id]?.type === "frame"));
+      if (draggedFrames.size > 0) {
+        for (const el of Object.values(snap.document.elements)) {
+          if (el.frameId && draggedFrames.has(el.frameId) && !initialRects.has(el.id)) {
+            initialRects.set(el.id, { x: el.x, y: el.y });
+          }
+        }
       }
       this.interaction = {
         mode: "move",
@@ -1289,6 +1546,30 @@ export class CanvasEngine {
       this.interaction.created = true;
       store.applyOps({ type: "upsert", element: shape }, { coalesceKey: `draw-${shape.id}` });
       store.select([shape.id]);
+      return;
+    }
+
+    if (this.interaction.mode === "draw-frame") {
+      const rect = normalizeRect(this.interaction.startWorld, worldPt);
+      if (!this.interaction.created && Math.max(rect.width, rect.height) * snap.camera.zoom < 8) return;
+      const existing = snap.document.elements[this.interaction.id] as FrameElement | undefined;
+      const now = new Date().toISOString();
+      const frame: FrameElement = {
+        id: this.interaction.id,
+        type: "frame",
+        x: rect.x,
+        y: rect.y,
+        width: Math.max(40, rect.width),
+        height: Math.max(40, rect.height),
+        opacity: 1,
+        title: existing?.title ?? "",
+        color: existing?.color ?? "gray",
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      this.interaction.created = true;
+      store.applyOps({ type: "upsert", element: frame }, { coalesceKey: `draw-${frame.id}` });
+      store.select([frame.id]);
       return;
     }
 
@@ -1455,6 +1736,7 @@ export class CanvasEngine {
       }
 
       store.applyOps(ops, { coalesceKey: this.interaction.coalesceKey });
+      this.interaction.moved = true;
       return;
     }
 
@@ -1499,7 +1781,13 @@ export class CanvasEngine {
       const mr = normalizeRect(this.interaction.startWorld, worldPt);
       const hits = this.spatialIndex.queryRect(mr).filter((id) => {
         const el = snap.document.elements[id];
-        return el ? rectsIntersect(mr, getElementBounds(el)) : false;
+        if (!el || this.hiddenIds.has(id)) return false;
+        const b = getElementBounds(el);
+        // A frame is only box-selected when fully enclosed, so dragging inside one selects its contents
+        if (el.type === "frame") {
+          return b.x >= mr.x && b.y >= mr.y && b.x + b.width <= mr.x + mr.width && b.y + b.height <= mr.y + mr.height;
+        }
+        return rectsIntersect(mr, b);
       });
       const combined = this.interaction.additive
         ? Array.from(new Set([...this.interaction.baseSelection, ...hits]))
@@ -1527,7 +1815,12 @@ export class CanvasEngine {
             return;
           }
         }
-        if (selEl && selEl.type !== "stroke" && selEl.type !== "connector") {
+        if (
+          selEl &&
+          selEl.type !== "stroke" &&
+          selEl.type !== "connector" &&
+          !(selEl.type === "frame" && selEl.collapsed)
+        ) {
           const b = getElementBounds(selEl);
           const pad = 4 / snap.camera.zoom;
           const handle = hitTestHandle(
@@ -1607,7 +1900,23 @@ export class CanvasEngine {
       }
       store.applyOps({ type: "delete", ids });
     } else if (mode.mode === "draw-shape" || mode.mode === "draw-connector") {
-      if (mode.created) store.setTool("select");
+      if (mode.created) {
+        // The finished shape may now sit inside (or outside) a frame
+        this.updateMembership([mode.id], `draw-${mode.id}`);
+        store.setTool("select");
+      }
+    } else if (mode.mode === "draw-frame") {
+      this.finishFrameDraw(mode.id, mode.startWorld, mode.created);
+    } else if (mode.mode === "move" && mode.moved) {
+      this.updateMembership(mode.initialRects.keys(), mode.coalesceKey);
+    } else if (mode.mode === "resize") {
+      const doc = store.document;
+      const resized = doc?.elements[mode.id];
+      if (doc && resized) {
+        // A resized frame may gain or lose members; a resized element may now sit in a different frame
+        const ids = resized.type === "frame" ? Object.keys(doc.elements) : [mode.id];
+        this.updateMembership(ids, mode.coalesceKey);
+      }
     }
 
     this.interaction = { mode: "idle" };
@@ -1712,6 +2021,19 @@ export class CanvasEngine {
       this.duplicateSelected();
       return;
     }
+    if (mod && e.altKey && key === "g") {
+      e.preventDefault();
+      if (snap.selectedIds.length > 0) {
+        const id = store.wrapSelectionInFrame();
+        if (id) store.setEditingId(id);
+      }
+      return;
+    }
+    if (!mod && e.shiftKey && e.code === "Digit2") {
+      e.preventDefault();
+      this.zoomToSelection();
+      return;
+    }
     if ((e.key === "Delete" || e.key === "Backspace") && snap.selectedIds.length > 0) {
       e.preventDefault();
       for (const id of snap.selectedIds) {
@@ -1778,6 +2100,7 @@ export class CanvasEngine {
         e: "eraser",
         t: "text",
         n: "note",
+        f: "frame",
       };
       const mapped = toolMap[key];
       if (mapped) store.setTool(mapped);
@@ -1800,20 +2123,45 @@ export class CanvasEngine {
     const ops = [];
     const newIds: string[] = [];
 
-    for (const id of snap.selectedIds) {
+    // Duplicating a frame duplicates its contents too
+    const sourceIds = new Set(snap.selectedIds);
+    const selectedFrames = new Set(snap.selectedIds.filter((id) => snap.document.elements[id]?.type === "frame"));
+    if (selectedFrames.size > 0) {
+      for (const el of Object.values(snap.document.elements)) {
+        if (el.frameId && selectedFrames.has(el.frameId)) sourceIds.add(el.id);
+      }
+    }
+    const idMap = new Map<string, string>();
+    for (const id of sourceIds) {
       const el = snap.document.elements[id];
-      if (!el) continue;
-      const newId = `${el.type}-${crypto.randomUUID().slice(0, 8)}`;
-      const cloned: CanvasElement = {
+      if (el) idMap.set(id, `${el.type}-${crypto.randomUUID().slice(0, 8)}`);
+    }
+    const selectedSet = new Set(snap.selectedIds);
+
+    for (const id of snap.document.zOrder) {
+      if (!sourceIds.has(id)) continue;
+      const el = snap.document.elements[id];
+      const newId = idMap.get(id);
+      if (!el || !newId) continue;
+      const cloned = {
         ...structuredClone(el),
         id: newId,
         x: el.x + 28,
         y: el.y + 28,
         createdAt: now,
         updatedAt: now,
-      };
+      } as CanvasElement;
+      if (el.frameId && idMap.has(el.frameId)) cloned.frameId = idMap.get(el.frameId);
+      if (cloned.type === "connector") {
+        if (cloned.startBinding && idMap.has(cloned.startBinding.elementId)) {
+          cloned.startBinding = { ...cloned.startBinding, elementId: idMap.get(cloned.startBinding.elementId)! };
+        }
+        if (cloned.endBinding && idMap.has(cloned.endBinding.elementId)) {
+          cloned.endBinding = { ...cloned.endBinding, elementId: idMap.get(cloned.endBinding.elementId)! };
+        }
+      }
       ops.push({ type: "upsert" as const, element: cloned });
-      newIds.push(newId);
+      if (selectedSet.has(id)) newIds.push(newId);
     }
 
     if (ops.length > 0) {
@@ -1821,5 +2169,216 @@ export class CanvasEngine {
       store.applyOps(ops);
       store.select(newIds);
     }
+  }
+
+  /** Finish the Frame tool: default-size frame on a plain click, adopt enclosed elements, start renaming. */
+  private finishFrameDraw(id: string, startWorld: Point, created: boolean): void {
+    const store = useCanvasStore.getState();
+    if (!store.document) return;
+    if (!created) {
+      const now = new Date().toISOString();
+      const frame: FrameElement = {
+        id,
+        type: "frame",
+        x: startWorld.x - FRAME_DEFAULT_WIDTH / 2,
+        y: startWorld.y - FRAME_DEFAULT_HEIGHT / 2,
+        width: FRAME_DEFAULT_WIDTH,
+        height: FRAME_DEFAULT_HEIGHT,
+        opacity: 1,
+        title: "",
+        color: "gray",
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.applyOps({ type: "upsert", element: frame }, { coalesceKey: `draw-${id}` });
+    }
+    this.updateMembership(Object.keys(useCanvasStore.getState().document?.elements ?? {}), `draw-${id}`);
+    store.select([id]);
+    store.setTool("select");
+    store.setEditingId(id);
+  }
+
+  /** Re-derive `frameId` for the given elements from geometry, merged into the same undo step. */
+  private updateMembership(ids: Iterable<string>, coalesceKey?: string): void {
+    const store = useCanvasStore.getState();
+    const doc = store.document;
+    if (!doc) return;
+    const idList = [...ids];
+    const hasFrames = Object.values(doc.elements).some(isFrame);
+    // Nothing to do if there are no frames and nothing currently claims membership
+    if (!hasFrames && !idList.some((id) => doc.elements[id]?.frameId)) return;
+    const patches = computeMembershipPatches(doc.elements, idList, getElementBounds);
+    if (patches.length === 0) return;
+    store.applyOps(
+      patches.map((p) => ({ type: "patch" as const, id: p.id, patch: { frameId: p.frameId } })),
+      { coalesceKey }
+    );
+  }
+
+  /**
+   * Render a frame and its contents to a PNG. Canvas-drawn items render exactly; DOM cards
+   * (notes, links, PDFs, files) are drawn as static snapshots.
+   */
+  async exportFrameAsPng(frameId: string): Promise<Blob | null> {
+    const snap = this.snapshot;
+    const frame = snap?.document.elements[frameId];
+    if (!snap || !frame || frame.type !== "frame") return null;
+    const doc = snap.document;
+    const theme = snap.theme;
+    const members = doc.zOrder
+      .map((id) => doc.elements[id])
+      .filter((el): el is CanvasElement => Boolean(el && el.frameId === frameId));
+
+    // Warm images used by members so the export isn't full of placeholders
+    const loads: Array<Promise<unknown>> = [];
+    for (const el of members) {
+      if (el.type === "image") loads.push(this.imageCache.load(el.assetId, "md"));
+      if (el.type === "pdf") loads.push(this.imageCache.load(el.assetId, "cover"));
+      if (el.type === "link" && el.thumbnailAssetId) loads.push(this.imageCache.load(el.thumbnailAssetId, "md"));
+    }
+    await Promise.all(loads);
+
+    const header = 44;
+    const pad = 24;
+    const body = getElementBounds(frame);
+    const area = {
+      x: body.x - pad,
+      y: body.y - header - pad,
+      width: body.width + pad * 2,
+      height: body.height + header + pad * 2,
+    };
+    const scale = Math.min(2, 8192 / Math.max(area.width, area.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(area.width * scale));
+    canvas.height = Math.max(1, Math.round(area.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    ctx.scale(scale, scale);
+    ctx.translate(-area.x, -area.y);
+    ctx.fillStyle = theme === "dark" ? "#141518" : "#f7f8fa";
+    ctx.fillRect(area.x, area.y, area.width, area.height);
+    this.drawFrameBody(ctx, frame, theme, 1);
+
+    ctx.save();
+    ctx.font = `600 20px Inter, "Segoe UI", system-ui, sans-serif`;
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = theme === "dark" ? "#e7e9ee" : "#1f2328";
+    ctx.fillText(frameTitleText(frame), body.x, body.y - 14);
+    ctx.restore();
+
+    if (!frame.collapsed) {
+      const prevRough = this.roughCanvas;
+      this.roughCanvas = rough.canvas(canvas);
+      try {
+        for (const el of members) {
+          ctx.save();
+          ctx.globalAlpha = el.opacity;
+          if (el.type === "shape") this.drawShape(ctx, el);
+          else if (el.type === "connector") this.drawConnector(ctx, el);
+          else if (el.type === "stroke") this.drawStroke(ctx, el);
+          else if (el.type === "text") this.drawText(ctx, el);
+          else if (el.type === "image") this.drawImage(ctx, el, theme, scale);
+          else this.drawCardSnapshot(ctx, el, theme);
+          ctx.restore();
+        }
+      } finally {
+        this.roughCanvas = prevRough;
+      }
+    }
+
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), "image/png"));
+    canvas.width = 0;
+    canvas.height = 0;
+    return blob;
+  }
+
+  private drawCardSnapshot(ctx: CanvasRenderingContext2D, el: CanvasElement, theme: ThemeMode): void {
+    const dark = theme === "dark";
+    const surface = el.type === "note" ? el.backgroundColor : dark ? "#1c1e24" : "#ffffff";
+    const textColor = el.type === "note" ? el.textColor : dark ? "#e7e9ee" : "#1f2328";
+    const muted = dark ? "#8f96a3" : "#6b7280";
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(el.x, el.y, el.width, el.height, 12);
+    ctx.fillStyle = surface;
+    ctx.shadowColor = "rgba(0,0,0,0.12)";
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 3;
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.1)" : "rgba(15,23,42,0.1)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.clip();
+
+    const wrap = (text: string, x: number, y: number, maxW: number, lineH: number, maxLines: number) => {
+      const words = text.replace(/\s+/g, " ").trim().split(" ");
+      let line = "";
+      let lines = 0;
+      for (const w of words) {
+        const test = line ? `${line} ${w}` : w;
+        if (ctx.measureText(test).width > maxW && line) {
+          ctx.fillText(line, x, y + lines * lineH);
+          lines += 1;
+          if (lines >= maxLines) return;
+          line = w;
+        } else {
+          line = test;
+        }
+      }
+      if (line && lines < maxLines) ctx.fillText(line, x, y + lines * lineH);
+    };
+
+    ctx.textBaseline = "top";
+    const footerH = 44;
+    if (el.type === "note") {
+      ctx.fillStyle = textColor;
+      ctx.font = `14px Inter, "Segoe UI", system-ui, sans-serif`;
+      const plain = el.content
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/[#>*_`~]/g, "")
+        .trim();
+      wrap(plain || "Empty note", el.x + 14, el.y + 14, el.width - 28, 20, Math.max(1, Math.floor((el.height - 28) / 20)));
+    } else {
+      const imgId = el.type === "pdf" ? el.assetId : el.type === "link" ? el.thumbnailAssetId : undefined;
+      const img = imgId ? this.imageCache.getBestImage(imgId, el.type === "pdf" ? "cover" : "md") : null;
+      const mediaH = el.height - footerH;
+      if (img && mediaH > 0) {
+        const ir = img.naturalWidth / Math.max(1, img.naturalHeight);
+        const ar = el.width / mediaH;
+        let sw = img.naturalWidth;
+        let sh = img.naturalHeight;
+        if (ir > ar) sw = sh * ar;
+        else sh = sw / ar;
+        ctx.drawImage(img, (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) / 2, sw, sh, el.x, el.y, el.width, mediaH);
+      } else if (mediaH > 0) {
+        ctx.fillStyle = dark ? "#262a33" : "#eef0f4";
+        ctx.fillRect(el.x, el.y, el.width, mediaH);
+      }
+      const title =
+        el.type === "pdf"
+          ? el.title || el.fileName
+          : el.type === "link"
+            ? el.title || el.subtitle || el.url
+            : el.type === "file"
+              ? el.fileName
+              : el.type;
+      const subtitle =
+        el.type === "pdf"
+          ? `PDF \u00B7 ${el.pageCount}p`
+          : el.type === "link"
+            ? el.subtitle ?? ""
+            : el.type === "file"
+              ? el.mimeType
+              : "";
+      ctx.fillStyle = textColor;
+      ctx.font = `600 13px Inter, "Segoe UI", system-ui, sans-serif`;
+      wrap(title, el.x + 12, el.y + el.height - footerH + 8, el.width - 24, 16, 1);
+      ctx.fillStyle = muted;
+      ctx.font = `11.5px Inter, "Segoe UI", system-ui, sans-serif`;
+      wrap(subtitle, el.x + 12, el.y + el.height - footerH + 26, el.width - 24, 14, 1);
+    }
+    ctx.restore();
   }
 }
