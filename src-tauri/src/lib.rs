@@ -5,6 +5,11 @@ pub mod models;
 pub mod server;
 pub mod workspace;
 
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartManagerExt};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -14,8 +19,28 @@ use crate::{
     workspace::WorkspaceOptions,
 };
 
+static QUICK_NOTE_LAST_SHOWN: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn mark_quick_note_shown() {
+    if let Ok(mut guard) = QUICK_NOTE_LAST_SHOWN.lock() {
+        *guard = Some(Instant::now());
+    }
+}
+
+fn should_ignore_quick_note_blur() -> bool {
+    if let Ok(guard) = QUICK_NOTE_LAST_SHOWN.lock() {
+        if let Some(t) = *guard {
+            return t.elapsed() < Duration::from_millis(150);
+        }
+    }
+    false
+}
+
 fn show_and_focus_window(app: &tauri::AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
+        if label == "quick-note" {
+            mark_quick_note_shown();
+        }
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -156,6 +181,12 @@ pub fn run() {
             WindowEvent::Focused(true) => {
                 if window.label() == "quick-note" {
                     let _ = window.emit("parking://quick-note-focus", ());
+                }
+            }
+            WindowEvent::Focused(false) => {
+                if window.label() == "quick-note" && !should_ignore_quick_note_blur() {
+                    let _ = window.emit("parking://quick-note-blur", ());
+                    let _ = window.hide();
                 }
             }
             _ => {}

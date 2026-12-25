@@ -8,7 +8,22 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
 } from "react";
-import { Check, LayoutGrid, Plus, RotateCcw, X } from "lucide-react";
+import {
+  Bold,
+  Check,
+  Code,
+  Eye,
+  FileCode2,
+  Heading1,
+  Italic,
+  LayoutGrid,
+  Link2,
+  List,
+  Plus,
+  Quote,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import type { QuickNoteDraft } from "../../shared/canvas";
 import { api } from "../lib/api";
 import { renderSafeMarkdown } from "../lib/markdown";
@@ -136,6 +151,7 @@ export function QuickNoteWindow() {
 
   const [title, setTitle] = useState<string>(initialDraftRef.current.title);
   const [content, setContent] = useState<string>(initialDraftRef.current.content);
+  const [toolbarOpen, setToolbarOpen] = useState<boolean>(false);
   const [previewMode, setPreviewMode] = useState<boolean>(false);
   const [statusText, setStatusText] = useState<string>("Draft saved");
   const [statusKind, setStatusKind] = useState<StatusKind>("idle");
@@ -281,15 +297,19 @@ export function QuickNoteWindow() {
 
   useEffect(() => {
     if (!isTauriEnvironment()) return;
-    let unlisten: (() => void) | null = null;
+    let unlistenFocus: (() => void) | null = null;
+    let unlistenBlur: (() => void) | null = null;
     let disposed = false;
 
     void (async () => {
       try {
         const { listen } = await import("@tauri-apps/api/event");
         if (disposed) return;
-        unlisten = await listen("parking://quick-note-focus", () => {
+        unlistenFocus = await listen("parking://quick-note-focus", () => {
           focusEditor();
+        });
+        unlistenBlur = await listen("parking://quick-note-blur", () => {
+          void flushSave();
         });
       } catch {
         // Ignore if event listener cannot attach
@@ -298,9 +318,10 @@ export function QuickNoteWindow() {
 
     return () => {
       disposed = true;
-      unlisten?.();
+      unlistenFocus?.();
+      unlistenBlur?.();
     };
-  }, [focusEditor]);
+  }, [focusEditor, flushSave]);
 
   // Cleanup debounce timer on unmount
   useEffect(() => {
@@ -534,6 +555,71 @@ export function QuickNoteWindow() {
     [scheduleDraftSave]
   );
 
+  const applyMarkdownAction = useCallback(
+    (kind: "heading" | "bold" | "italic" | "link" | "code" | "codeblock" | "quote" | "list") => {
+      setPreviewMode(false);
+      const ta = textareaRef.current;
+      const val = contentRef.current;
+      const start = ta ? ta.selectionStart : val.length;
+      const end = ta ? ta.selectionEnd : val.length;
+      const selected = val.slice(start, end);
+
+      let nextVal = val;
+      let nextStart = start;
+      let nextEnd = end;
+
+      const wrap = (prefix: string, suffix: string, placeholder: string) => {
+        const inner = selected || placeholder;
+        nextVal = `${val.slice(0, start)}${prefix}${inner}${suffix}${val.slice(end)}`;
+        nextStart = start + prefix.length;
+        nextEnd = nextStart + inner.length;
+      };
+
+      const prefixLine = (prefix: string) => {
+        const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+        nextVal = `${val.slice(0, lineStart)}${prefix}${val.slice(lineStart)}`;
+        nextStart = start + prefix.length;
+        nextEnd = end + prefix.length;
+      };
+
+      switch (kind) {
+        case "heading":
+          prefixLine("# ");
+          break;
+        case "bold":
+          wrap("**", "**", "bold");
+          break;
+        case "italic":
+          wrap("*", "*", "italic");
+          break;
+        case "link":
+          wrap("[", "](https://)", "link");
+          break;
+        case "code":
+          wrap("`", "`", "code");
+          break;
+        case "codeblock":
+          wrap("```\n", "\n```", "code");
+          break;
+        case "quote":
+          prefixLine("> ");
+          break;
+        case "list":
+          prefixLine("- ");
+          break;
+      }
+
+      setContent(nextVal);
+      contentRef.current = nextVal;
+      scheduleDraftSave(titleRef.current, nextVal);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(nextStart, nextEnd);
+      });
+    },
+    [scheduleDraftSave]
+  );
+
   return (
     <div className="quick-note-shell">
       <header className="qn-header" data-tauri-drag-region>
@@ -624,46 +710,155 @@ export function QuickNoteWindow() {
       </main>
 
       <footer className="qn-footer">
-        <div className="qn-footer-left">
-          <span
-            className={`qn-status ${
-              statusKind === "error"
-                ? "is-error"
-                : statusKind === "saved-board"
-                  ? "is-success"
-                  : ""
-            }`}
-          >
-            {statusText}
-          </span>
-        </div>
+        {toolbarOpen ? (
+          <>
+            <div className="qn-footer-left">
+              <button
+                type="button"
+                className="qn-save-btn"
+                onClick={() => void handleSaveToBoard()}
+                disabled={!hasContent || isCommitting}
+                title="Save to board (Ctrl+S or Ctrl+Enter)"
+              >
+                <Check size={13} strokeWidth={2.4} />
+                <span>Save</span>
+              </button>
+            </div>
 
-        <span className="qn-char-count">{formatCharacterCount(content)}</span>
+            <div className="qn-format-bar" role="toolbar" aria-label="Markdown formatting">
+              <button
+                type="button"
+                className="qn-fmt-btn"
+                title="Heading"
+                onClick={() => applyMarkdownAction("heading")}
+              >
+                <Heading1 size={14} />
+              </button>
+              <button
+                type="button"
+                className="qn-fmt-btn"
+                title="Bold"
+                onClick={() => applyMarkdownAction("bold")}
+              >
+                <Bold size={13} />
+              </button>
+              <button
+                type="button"
+                className="qn-fmt-btn"
+                title="Italic"
+                onClick={() => applyMarkdownAction("italic")}
+              >
+                <Italic size={13} />
+              </button>
+              <button
+                type="button"
+                className="qn-fmt-btn"
+                title="Link"
+                onClick={() => applyMarkdownAction("link")}
+              >
+                <Link2 size={14} />
+              </button>
+              <button
+                type="button"
+                className="qn-fmt-btn"
+                title="Inline code"
+                onClick={() => applyMarkdownAction("code")}
+              >
+                <Code size={14} />
+              </button>
+              <span className="qn-fmt-divider" />
+              <button
+                type="button"
+                className="qn-fmt-btn"
+                title="Code block"
+                onClick={() => applyMarkdownAction("codeblock")}
+              >
+                <FileCode2 size={14} />
+              </button>
+              <button
+                type="button"
+                className="qn-fmt-btn"
+                title="Quote"
+                onClick={() => applyMarkdownAction("quote")}
+              >
+                <Quote size={13} />
+              </button>
+              <button
+                type="button"
+                className="qn-fmt-btn"
+                title="Bullet list"
+                onClick={() => applyMarkdownAction("list")}
+              >
+                <List size={14} />
+              </button>
+              <span className="qn-fmt-divider" />
+              <button
+                type="button"
+                className={`qn-fmt-btn ${previewMode ? "active" : ""}`}
+                title="Toggle Markdown preview"
+                onClick={() => setPreviewMode((prev) => !prev)}
+              >
+                <Eye size={14} />
+              </button>
+            </div>
 
-        <div className="qn-footer-right">
-          <button
-            type="button"
-            className="qn-save-btn"
-            onClick={() => void handleSaveToBoard()}
-            disabled={!hasContent || isCommitting}
-            title="Save to board (Ctrl+S or Ctrl+Enter)"
-          >
-            <Check size={13} strokeWidth={2.4} />
-            <span>Save</span>
-            <kbd className="qn-kbd">Ctrl+S</kbd>
-          </button>
+            <div className="qn-footer-right">
+              <button
+                type="button"
+                className="qn-collapse-btn"
+                title="Hide formatting toolbar"
+                aria-label="Hide formatting toolbar"
+                onClick={() => {
+                  setToolbarOpen(false);
+                  setPreviewMode(false);
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="qn-footer-left">
+              <span
+                className={`qn-status ${
+                  statusKind === "error"
+                    ? "is-error"
+                    : statusKind === "saved-board"
+                      ? "is-success"
+                      : ""
+                }`}
+              >
+                {statusText}
+              </span>
+            </div>
 
-          <button
-            type="button"
-            className={`qn-preview-btn ${previewMode ? "active" : ""}`}
-            onClick={() => setPreviewMode((prev) => !prev)}
-            aria-pressed={previewMode}
-            title="Toggle Markdown preview"
-            aria-label="Toggle Markdown preview"
-          >
-            T
-          </button>
-        </div>
+            <span className="qn-char-count">{formatCharacterCount(content)}</span>
+
+            <div className="qn-footer-right">
+              <button
+                type="button"
+                className="qn-save-btn"
+                onClick={() => void handleSaveToBoard()}
+                disabled={!hasContent || isCommitting}
+                title="Save to board (Ctrl+S or Ctrl+Enter)"
+              >
+                <Check size={13} strokeWidth={2.4} />
+                <span>Save</span>
+              </button>
+
+              <button
+                type="button"
+                className="qn-preview-btn"
+                onClick={() => setToolbarOpen(true)}
+                title="Formatting & preview"
+                aria-label="Open formatting toolbar"
+              >
+                T
+              </button>
+            </div>
+          </>
+        )}
       </footer>
     </div>
   );

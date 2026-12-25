@@ -64,7 +64,11 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
       commit();
     };
     window.addEventListener("pointerdown", onOutsidePointerDown, true);
-    return () => window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+    window.addEventListener("blur", commit);
+    return () => {
+      window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+      window.removeEventListener("blur", commit);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [element.id]);
 

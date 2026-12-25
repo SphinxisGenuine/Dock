@@ -39,8 +39,13 @@ export const NoteCardOverlay = memo(function NoteCardOverlay({
       if (target.closest(".toolbar-wrap")) return;
       setEditingId(null);
     };
+    const onWindowBlur = () => setEditingId(null);
     window.addEventListener("pointerdown", onOutsidePointerDown, true);
-    return () => window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+      window.removeEventListener("blur", onWindowBlur);
+    };
   }, [isEditing, setEditingId]);
 
   const renderedMarkdown = useMemo(

@@ -16,15 +16,15 @@ body,
 }
 
 .quick-note-shell {
-  --qn-bg: rgba(18, 19, 24, 0.8);
-  --qn-surface: rgba(24, 26, 32, 0.72);
+  --qn-bg: rgba(28, 28, 30, 0.9);
+  --qn-surface: rgba(28, 28, 30, 0.85);
   --qn-surface-hover: rgba(255, 255, 255, 0.08);
   --qn-surface-active: rgba(255, 255, 255, 0.14);
-  --qn-border: rgba(255, 255, 255, 0.1);
-  --qn-border-strong: rgba(255, 255, 255, 0.18);
+  --qn-border: rgba(255, 255, 255, 0.08);
+  --qn-border-strong: rgba(255, 255, 255, 0.16);
   --qn-text: #eceef2;
-  --qn-text-secondary: #a2a9b6;
-  --qn-text-muted: #6f7785;
+  --qn-text-secondary: #9a9fa8;
+  --qn-text-muted: #6e737c;
   --qn-accent: #60a5fa;
   --qn-success: #4ade80;
   --qn-danger: #f87171;
@@ -36,22 +36,22 @@ body,
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  background: linear-gradient(180deg, rgba(28, 30, 38, 0.72) 0%, var(--qn-bg) 100%);
+  background: var(--qn-bg);
   color: var(--qn-text);
   border: 1px solid var(--qn-border);
+  border-radius: 10px;
   font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 .qn-header {
-  height: 44px;
+  height: 42px;
   padding: 0 10px;
   display: grid;
   grid-template-columns: auto 1fr auto;
   align-items: center;
   gap: 8px;
-  border-bottom: 1px solid var(--qn-border);
-  background: rgba(255, 255, 255, 0.015);
+  background: transparent;
   user-select: none;
   flex-shrink: 0;
 }
@@ -145,14 +145,14 @@ body,
   flex: 1;
   width: 100%;
   height: 100%;
-  padding: 18px 22px;
+  padding: 10px 18px 14px;
   border: none;
   outline: none;
   resize: none;
   background: transparent;
   color: var(--qn-text);
   font-size: 14.5px;
-  line-height: 1.68;
+  line-height: 1.65;
   letter-spacing: -0.005em;
   caret-color: var(--qn-accent);
   overflow-y: auto;
@@ -250,8 +250,7 @@ body,
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 8px;
-  border-top: 1px solid var(--qn-border);
-  background: rgba(255, 255, 255, 0.015);
+  background: transparent;
   user-select: none;
   flex-shrink: 0;
 }
@@ -293,29 +292,76 @@ body,
 }
 
 .qn-save-btn {
-  height: 26px;
-  padding: 0 8px 0 10px;
-  border: 1px solid var(--qn-border-strong);
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--qn-text);
-  font-size: 12px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--qn-border);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--qn-text-secondary);
+  font-size: 11.5px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
 
-.qn-kbd {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 1;
-  padding: 2px 4px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
+.qn-format-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.qn-fmt-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
   color: var(--qn-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.qn-fmt-btn:hover {
+  background: var(--qn-surface-hover);
+  color: var(--qn-text);
+}
+
+.qn-fmt-btn.active {
+  background: rgba(96, 165, 250, 0.18);
+  color: var(--qn-accent);
+}
+
+.qn-fmt-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--qn-border);
+  margin: 0 4px;
+}
+
+.qn-collapse-btn {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #18181b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 0.12s ease;
+}
+
+.qn-collapse-btn:hover {
+  background: rgba(255, 255, 255, 0.28);
 }
 
 .qn-save-btn:hover:not(:disabled) {
