@@ -130,18 +130,36 @@ export const api = {
     });
   },
 
-  getQuickNote(): Promise<QuickNoteDraft> {
+  async getQuickNote(): Promise<QuickNoteDraft> {
+    if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<QuickNoteDraft>("quick_note_get");
+    }
     return requestJson<QuickNoteDraft>("/api/quick-note");
   },
 
-  saveQuickNote(draft: { title: string; content: string }): Promise<QuickNoteDraft> {
+  async saveQuickNote(draft: { title: string; content: string }): Promise<QuickNoteDraft> {
+    if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<QuickNoteDraft>("quick_note_save", {
+        title: draft.title,
+        content: draft.content,
+      });
+    }
     return requestJson<QuickNoteDraft>("/api/quick-note", {
       method: "PUT",
       body: JSON.stringify(draft),
     });
   },
 
-  commitQuickNote(draft: { title: string; content: string }): Promise<CommitQuickNoteResponse> {
+  async commitQuickNote(draft: { title: string; content: string }): Promise<CommitQuickNoteResponse> {
+    if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<CommitQuickNoteResponse>("quick_note_commit", {
+        title: draft.title,
+        content: draft.content,
+      });
+    }
     return requestJson<CommitQuickNoteResponse>("/api/quick-note/commit", {
       method: "POST",
       body: JSON.stringify(draft),

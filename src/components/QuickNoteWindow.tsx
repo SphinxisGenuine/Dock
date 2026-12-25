@@ -124,16 +124,6 @@ async function invokeTauriCommand(command: string): Promise<void> {
   await invoke(command);
 }
 
-async function emitCanvasUpdatedEvent(): Promise<void> {
-  if (!isTauriEnvironment()) return;
-  try {
-    const { emit } = await import("@tauri-apps/api/event");
-    await emit("parking://canvas-updated");
-  } catch {
-    // Ignore Tauri bridge failures
-  }
-}
-
 function stopDragPropagation(e: MouseEvent<HTMLElement>): void {
   e.stopPropagation();
 }
@@ -357,7 +347,6 @@ export function QuickNoteWindow() {
 
     try {
       await api.commitQuickNote({ title: currentTitle, content: currentContent });
-      await emitCanvasUpdatedEvent();
       if (commitRevision !== draftRevisionRef.current) return;
 
       clearLocalDraft();
@@ -394,7 +383,6 @@ export function QuickNoteWindow() {
       setStatusKind("saving");
       try {
         await api.commitQuickNote({ title: currentTitle, content: currentContent });
-        await emitCanvasUpdatedEvent();
         if (actionRevision !== draftRevisionRef.current) return;
 
         clearLocalDraft();

@@ -60,6 +60,39 @@ fn open_main_from_quick_note(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
+async fn quick_note_get(
+    ws: tauri::State<'_, std::sync::Arc<crate::workspace::WorkspaceManager>>,
+) -> Result<crate::models::QuickNoteDraft, String> {
+    ws.load_quick_note().await.map_err(|e| e.message)
+}
+
+#[tauri::command]
+async fn quick_note_save(
+    ws: tauri::State<'_, std::sync::Arc<crate::workspace::WorkspaceManager>>,
+    title: String,
+    content: String,
+) -> Result<crate::models::QuickNoteDraft, String> {
+    ws.save_quick_note(&title, &content)
+        .await
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+async fn quick_note_commit(
+    app: tauri::AppHandle,
+    ws: tauri::State<'_, std::sync::Arc<crate::workspace::WorkspaceManager>>,
+    title: String,
+    content: String,
+) -> Result<crate::models::CommitQuickNoteResponse, String> {
+    let res = ws
+        .commit_quick_note(&title, &content)
+        .await
+        .map_err(|e| e.message)?;
+    let _ = app.emit("parking://canvas-updated", ());
+    Ok(res)
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     if let Some(lock) =
         app.try_state::<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>()
@@ -108,6 +141,9 @@ pub fn run() {
             hide_quick_note,
             open_main_from_quick_note,
             quit_app,
+            quick_note_get,
+            quick_note_save,
+            quick_note_commit,
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
@@ -157,6 +193,7 @@ pub fn run() {
             })?;
 
             let _ = app.manage(std::sync::Mutex::new(Some(shutdown_tx)));
+            let _ = app.manage(state.workspace.clone());
 
             let app_handle_sync = app.handle().clone();
             tauri::async_runtime::spawn(async move {
