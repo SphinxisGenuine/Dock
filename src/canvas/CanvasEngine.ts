@@ -170,7 +170,9 @@ function drawArrowhead(
 }
 
 function isDomCardElement(el: CanvasElement): boolean {
-  return el.type === "note" || el.type === "file" || el.type === "link" || el.type === "pdf";
+  return (
+    el.type === "note" || el.type === "file" || el.type === "link" || el.type === "pdf" || el.type === "excerpt"
+  );
 }
 
 export class CanvasEngine {
@@ -598,7 +600,7 @@ export class CanvasEngine {
         if (el.id !== editingId) this.drawText(ctx, el);
       } else if (el.type === "image") {
         this.drawImage(ctx, el, theme, cam.zoom);
-      } else if (el.type === "note" || el.type === "file" || el.type === "link" || el.type === "pdf") {
+      } else if (isDomCardElement(el)) {
         // Rendered cleanly by virtualized DOM overlays
       } else {
         this.drawFallbackElement(ctx, el, theme);
@@ -2233,6 +2235,7 @@ export class CanvasEngine {
     const loads: Array<Promise<unknown>> = [];
     for (const el of members) {
       if (el.type === "image") loads.push(this.imageCache.load(el.assetId, "md"));
+      if (el.type === "excerpt" && el.imageAssetId) loads.push(this.imageCache.load(el.imageAssetId, "md"));
       if (el.type === "pdf") loads.push(this.imageCache.load(el.assetId, "cover"));
       if (el.type === "link" && el.thumbnailAssetId) loads.push(this.imageCache.load(el.thumbnailAssetId, "md"));
     }
@@ -2332,7 +2335,25 @@ export class CanvasEngine {
 
     ctx.textBaseline = "top";
     const footerH = 44;
-    if (el.type === "note") {
+    if (el.type === "excerpt") {
+      const accent = { yellow: "#eab308", green: "#22c55e", blue: "#3b82f6", pink: "#ec4899", purple: "#a855f7" }[el.color] ?? "#eab308";
+      ctx.fillStyle = accent;
+      ctx.fillRect(el.x, el.y, 4, el.height);
+      const img = el.imageAssetId ? this.imageCache.getBestImage(el.imageAssetId, "md") : null;
+      if (img) {
+        const h = el.height - 34;
+        const s = Math.min((el.width - 4) / img.naturalWidth, h / img.naturalHeight);
+        const w = img.naturalWidth * s;
+        ctx.drawImage(img, el.x + 4 + (el.width - 4 - w) / 2, el.y, w, img.naturalHeight * s);
+      } else {
+        ctx.fillStyle = textColor;
+        ctx.font = `13.5px Georgia, "Times New Roman", serif`;
+        wrap(el.text, el.x + 16, el.y + 12, el.width - 32, 20, Math.max(1, Math.floor((el.height - 64) / 20)));
+      }
+      ctx.fillStyle = muted;
+      ctx.font = `11px Inter, "Segoe UI", system-ui, sans-serif`;
+      wrap(`${el.sourceTitle} \u00B7 p. ${el.page}`, el.x + 16, el.y + el.height - 24, el.width - 32, 14, 1);
+    } else if (el.type === "note") {
       ctx.fillStyle = textColor;
       ctx.font = `14px Inter, "Segoe UI", system-ui, sans-serif`;
       const plain = el.content

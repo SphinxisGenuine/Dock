@@ -14,6 +14,8 @@ import { SearchPalette } from "./components/SearchPalette";
 import { TextEditorOverlay } from "./components/TextEditorOverlay";
 import { FrameTitleEditor } from "./components/FrameTitleEditor";
 import { FramesPanel } from "./components/FramesPanel";
+import { ExcerptCardOverlay } from "./components/ExcerptCardOverlay";
+import type { ExcerptElement } from "../shared/canvas";
 import { Toolbar } from "./components/Toolbar";
 import { TopBar } from "./components/TopBar";
 import { getConnectorGeometry } from "./lib/geometry";
@@ -56,6 +58,7 @@ export function App() {
   const setActiveTab = useTabsStore((s) => s.setActiveTab);
   const popOutToFloating = useTabsStore((s) => s.popOutToFloating);
   const resetTabs = useTabsStore((s) => s.reset);
+  const requestJump = useTabsStore((s) => s.requestJump);
 
   const [folderDialogOpen, setFolderDialogOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -150,7 +153,9 @@ export function App() {
 
   useEffect(() => {
     engine.onActivateElement = (el) => {
-      if (el.type === "pdf") {
+      if (el.type === "excerpt") {
+        openExcerptSource(el);
+      } else if (el.type === "pdf") {
         openPdf(el.assetId, el.title || el.fileName.replace(/\.pdf$/i, ""), "pdf");
       } else if (el.type === "file" && isMarkdownFile(el.fileName, el.mimeType)) {
         openPdf(el.assetId, el.fileName, "markdown");
@@ -161,6 +166,7 @@ export function App() {
     return () => {
       engine.onActivateElement = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, openPdf]);
 
   useEffect(() => {
@@ -181,6 +187,12 @@ export function App() {
     engine.clearCaches();
     resetTabs();
   };
+
+  /** Open the book an excerpt came from, at its page, pulsing the source highlight. */
+  function openExcerptSource(el: ExcerptElement) {
+    requestJump({ assetId: el.assetId, page: el.page, highlightId: el.highlightId });
+    openPdf(el.assetId, el.sourceTitle, "pdf");
+  }
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const editingEl = editingId && canvasDoc ? canvasDoc.elements[editingId] : undefined;
@@ -279,6 +291,14 @@ export function App() {
                           isHovered={hoveredLinkId === el.id}
                         />
                       );
+                    } else if (el.type === "excerpt") {
+                      node = (
+                        <ExcerptCardOverlay
+                          element={el}
+                          isSelected={selectedSet.has(el.id)}
+                          onOpenSource={openExcerptSource}
+                        />
+                      );
                     } else if (el.type === "pdf") {
                       node = (
                         <PdfCardOverlay
@@ -311,7 +331,7 @@ export function App() {
                   const isDomCard = (elId?: string) => {
                     if (!elId) return false;
                     const t = canvasDoc.elements[elId]?.type;
-                    return t === "note" || t === "link" || t === "pdf" || t === "file";
+                    return t === "note" || t === "link" || t === "pdf" || t === "file" || t === "excerpt";
                   };
                   const topArrows = visibleIds
                     .map((id) => canvasDoc.elements[id])

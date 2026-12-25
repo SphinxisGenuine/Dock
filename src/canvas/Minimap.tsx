@@ -42,6 +42,7 @@ interface MapFrame {
 function itemColor(type: string, theme: ThemeMode): string {
   const dark = theme === "dark";
   switch (type) {
+    case "excerpt":
     case "pdf":
       return dark ? "rgba(251,113,133,0.85)" : "rgba(225,29,72,0.7)";
     case "link":

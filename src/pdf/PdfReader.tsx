@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import type { HighlightColor, PdfHighlight, PdfReadingState } from "../../shared/canvas";
 import { useCanvasStore } from "../store/canvasStore";
+import { useTabsStore } from "../store/tabsStore";
+import { excerptCardCounts } from "./excerpts";
 import {
   HighlightLayer,
   HighlightPopover,
@@ -133,6 +135,16 @@ export function PdfReader({
   const addPdfHighlight = useCanvasStore((s) => s.addPdfHighlight);
   const updatePdfHighlight = useCanvasStore((s) => s.updatePdfHighlight);
   const removePdfHighlight = useCanvasStore((s) => s.removePdfHighlight);
+  const addExcerptCard = useCanvasStore((s) => s.addExcerptCard);
+  // Re-renders only when this book's card counts change (selector result is a stable string)
+  const cardKey = useCanvasStore((s) => excerptCardCounts(s.document?.elements, assetId).key);
+  const cardCounts = useMemo(
+    () => excerptCardCounts(useCanvasStore.getState().document?.elements, assetId).counts,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cardKey, assetId]
+  );
+  const pendingJump = useTabsStore((s) => s.pendingJump);
+  const [toast, setToast] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<"contents" | "highlights">("contents");
   const [pendingSel, setPendingSel] = useState<{
     text: string;
@@ -513,6 +525,25 @@ export function PdfReader({
     };
   }, [pendingSel, createHighlight, lastColor]);
 
+  // Jump requests (e.g. double-clicking an excerpt card) once the document is ready
+  useEffect(() => {
+    if (!pdf || pendingJump?.assetId !== assetId) return;
+    const jump = useTabsStore.getState().consumeJump(assetId);
+    if (!jump) return;
+    goToPage(jump.page);
+    if (jump.highlightId) setFlashId(jump.highlightId);
+  }, [pdf, pendingJump, assetId, goToPage]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 1600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const sendToCanvas = (h: PdfHighlight) => {
+    if (addExcerptCard(h, fileName)) setToast("Added to canvas");
+  };
+
   const copyText = (text: string) => {
     void navigator.clipboard?.writeText(text).catch(() => undefined);
   };
@@ -526,6 +557,7 @@ export function PdfReader({
       ref={rootRef}
       tabIndex={-1}
       style={{
+        position: "relative",
         display: "flex",
         flexDirection: "column",
         width: "100%",
@@ -781,6 +813,7 @@ export function PdfReader({
                 highlights={sortedHighlights}
                 palette={palette}
                 currentPage={currentPage}
+                cardCounts={cardCounts}
                 onJump={jumpToHighlight}
               />
             ) : outline.length === 0 ? (
@@ -860,6 +893,10 @@ export function PdfReader({
           lastColor={lastColor}
           onHighlight={(c) => createHighlight(c)}
           onCopy={() => copyText(pendingSel.text)}
+          onSendToCanvas={() => {
+            const h = createHighlight(lastColor);
+            if (h) sendToCanvas(h);
+          }}
         />
       )}
       {activeHighlight && activeHl && (
@@ -879,7 +916,33 @@ export function PdfReader({
             removePdfHighlight(assetId, activeHighlight.id);
             setActiveHl(null);
           }}
+          onSendToCanvas={() => {
+            sendToCanvas(activeHighlight);
+            setActiveHl(null);
+          }}
+          onCardCount={cardCounts.get(activeHighlight.id) ?? 0}
         />
+      )}
+      {toast && (
+        <div
+          role="status"
+          style={{
+            position: "absolute",
+            left: "50%",
+            bottom: 18,
+            transform: "translateX(-50%)",
+            padding: "7px 12px",
+            borderRadius: 8,
+            background: "rgba(15, 23, 42, 0.88)",
+            color: "#fff",
+            fontSize: 12,
+            fontWeight: 600,
+            pointerEvents: "none",
+            zIndex: 5,
+          }}
+        >
+          {toast}
+        </div>
       )}
     </div>
   );

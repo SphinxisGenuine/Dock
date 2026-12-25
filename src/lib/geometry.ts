@@ -78,7 +78,8 @@ export function isConnectableElement(el: CanvasElement): boolean {
     el.type === "link" ||
     el.type === "pdf" ||
     el.type === "file" ||
-    el.type === "image"
+    el.type === "image" ||
+    el.type === "excerpt"
   );
 }
 

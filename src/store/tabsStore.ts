@@ -21,7 +21,17 @@ export interface FloatingPdfState {
   height: number;
 }
 
+/** Ask an open (or opening) reader to jump to a page and pulse a highlight. */
+export interface ReaderJumpRequest {
+  assetId: string;
+  page: number;
+  highlightId?: string;
+}
+
 interface TabsStoreState {
+  pendingJump: ReaderJumpRequest | null;
+  requestJump: (jump: ReaderJumpRequest) => void;
+  consumeJump: (assetId: string) => ReaderJumpRequest | null;
   pdfTabs: PdfTabItem[];
   activeTabId: string; // "canvas" or assetId
   floating: FloatingPdfState | null;
@@ -38,6 +48,16 @@ interface TabsStoreState {
 }
 
 export const useTabsStore = create<TabsStoreState>((set, get) => ({
+  pendingJump: null,
+  requestJump(jump) {
+    set({ pendingJump: jump });
+  },
+  consumeJump(assetId) {
+    const jump = get().pendingJump;
+    if (!jump || jump.assetId !== assetId) return null;
+    set({ pendingJump: null });
+    return jump;
+  },
   pdfTabs: [],
   activeTabId: "canvas",
   floating: null,
@@ -121,6 +141,6 @@ export const useTabsStore = create<TabsStoreState>((set, get) => ({
   },
 
   reset() {
-    set({ pdfTabs: [], activeTabId: "canvas", floating: null });
+    set({ pdfTabs: [], activeTabId: "canvas", floating: null, pendingJump: null });
   },
 }));

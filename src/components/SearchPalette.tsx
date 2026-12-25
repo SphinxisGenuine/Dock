@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, File, Frame, Link2, Search, StickyNote, Type, X } from "lucide-react";
+import { BookOpen, File, Frame, Link2, Quote, Search, StickyNote, Type, X } from "lucide-react";
 import type { CanvasElement } from "../../shared/canvas";
 
 export interface SearchResultItem {
@@ -27,6 +27,14 @@ export function buildSearchIndex(elements: Record<string, CanvasElement>): Searc
         title,
         subtitle: `Frame · ${count} item${count === 1 ? "" : "s"}${el.collapsed ? " · collapsed" : ""}`,
         searchText: `${title} frame section`.toLowerCase(),
+      });
+    } else if (el.type === "excerpt") {
+      items.push({
+        id: el.id,
+        type: el.type,
+        title: (el.text || "Figure snip").slice(0, 90),
+        subtitle: `Excerpt · ${el.sourceTitle} · p. ${el.page}`,
+        searchText: `${el.text} ${el.note ?? ""} ${el.sourceTitle}`.toLowerCase(),
       });
     } else if (el.type === "text") {
       const label = el.text.trim() || "Empty text";
@@ -140,6 +148,8 @@ export function SearchPalette({ open, elements, onClose, onSelect }: SearchPalet
         return <Type size={15} />;
       case "frame":
         return <Frame size={15} />;
+      case "excerpt":
+        return <Quote size={15} />;
       default:
         return <File size={15} />;
     }

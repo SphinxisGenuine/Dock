@@ -39,7 +39,8 @@ export type ElementType =
   | "image"
   | "pdf"
   | "file"
-  | "frame";
+  | "frame"
+  | "excerpt";
 
 export interface BaseElement {
   id: string;
@@ -169,6 +170,21 @@ export interface FrameElement extends BaseElement {
   collapsed?: boolean;
 }
 
+/** Quote card created from a PDF highlight; links back to the passage in the reader. */
+export interface ExcerptElement extends BaseElement {
+  type: "excerpt";
+  assetId: string;
+  /** Source highlight (may no longer exist if it was deleted in the reader). */
+  highlightId?: string;
+  page: number;
+  text: string;
+  color: HighlightColor;
+  sourceTitle: string;
+  note?: string;
+  /** Area snips show an image instead of text. */
+  imageAssetId?: string;
+}
+
 export interface FileElement extends BaseElement {
   type: "file";
   assetId: string;
@@ -187,7 +203,8 @@ export type CanvasElement =
   | ImageElement
   | PdfElement
   | FileElement
-  | FrameElement;
+  | FrameElement
+  | ExcerptElement;
 
 export interface AssetMeta {
   id: string;

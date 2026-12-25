@@ -13,6 +13,7 @@ import {
 import { api } from "../lib/api";
 import { getElementBounds, unionBounds } from "../lib/geometry";
 import { FRAME_WRAP_PADDING, findContainingFrame, isFrame } from "../canvas/frames";
+import { buildExcerptElement, computeExcerptPlacement, estimateExcerptSize } from "../pdf/excerpts";
 
 export type ToolId =
   | "select"
@@ -140,6 +141,8 @@ export interface CanvasStoreState {
   addPdfHighlight: (highlight: PdfHighlight) => void;
   updatePdfHighlight: (assetId: string, id: string, patch: Partial<Omit<PdfHighlight, "id" | "assetId">>) => void;
   removePdfHighlight: (assetId: string, id: string) => void;
+  /** Create an excerpt card for a highlight (next to its PDF card, or at `at`). Returns the card id. */
+  addExcerptCard: (highlight: PdfHighlight, sourceTitle: string, opts?: { at?: { x: number; y: number } }) => string | null;
   applyOps: (ops: CanvasOp | CanvasOp[], opts?: ApplyOpsOptions) => void;
   /** Wrap the current selection in a new frame; returns the frame id. */
   wrapSelectionInFrame: (title?: string) => string | null;
@@ -358,6 +361,28 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     if (!changed) return;
     set({ document: { ...doc, pdfHighlights: { ...doc.pdfHighlights, [assetId]: next } } });
     scheduleSave(get);
+  },
+
+  addExcerptCard(highlight, sourceTitle, opts = {}) {
+    const state = get();
+    const doc = state.document;
+    if (!doc) return null;
+    const size = estimateExcerptSize(highlight.text, Boolean(highlight.imageAssetId));
+    let position: { x: number; y: number };
+    if (opts.at) {
+      position = { x: opts.at.x - size.width / 2, y: opts.at.y - 24 };
+    } else {
+      const cam = state.camera;
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+      const center = { x: cam.x + vw / (2 * cam.zoom), y: cam.y + vh / (2 * cam.zoom) };
+      position = computeExcerptPlacement(doc.elements, doc.zOrder, highlight.assetId, size, center);
+    }
+    const card = buildExcerptElement(highlight, sourceTitle, position, size);
+    // Goes through applyOps: undoable, saved, and auto-joins a frame it lands in
+    state.applyOps({ type: "upsert", element: card });
+    set({ selectedIds: [card.id] });
+    return card.id;
   },
 
   removePdfHighlight(assetId, id) {
