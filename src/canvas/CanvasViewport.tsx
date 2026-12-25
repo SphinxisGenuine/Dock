@@ -12,6 +12,7 @@ interface CanvasViewportProps {
 export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hudCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayLayerRef = useRef<HTMLDivElement | null>(null);
   const zoomBtnRef = useRef<HTMLButtonElement | null>(null);
   const [visibleIds, setVisibleIds] = useState<string[]>([]);
@@ -26,7 +27,7 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
-    engine.mount(el, setVisibleIds);
+    engine.mount(el, setVisibleIds, hudCanvasRef.current ?? undefined);
     return () => engine.destroy();
   }, [engine]);
 
@@ -123,6 +124,8 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
       <canvas
         ref={canvasRef}
         style={{
+          position: "relative",
+          zIndex: 1,
           display: "block",
           width: "100%",
           height: "100%",
@@ -135,6 +138,7 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
           style={{
             position: "absolute",
             inset: 0,
+            zIndex: 5,
             pointerEvents: "none",
             overflow: "hidden",
           }}
@@ -154,6 +158,19 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
           </div>
         </div>
       )}
+
+      <canvas
+        ref={hudCanvasRef}
+        style={{
+          position: "absolute",
+          inset: 0,
+          zIndex: 15,
+          display: "block",
+          width: "100%",
+          height: "100%",
+          pointerEvents: "none",
+        }}
+      />
 
       {isDraggingOver && (
         <div

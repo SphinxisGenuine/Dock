@@ -149,14 +149,18 @@ function drawArrowhead(
 
 export class CanvasEngine {
   private canvas: HTMLCanvasElement | null = null;
+  private hudCanvas: HTMLCanvasElement | null = null;
   private wheelTarget: HTMLElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
+  private hudCtx: CanvasRenderingContext2D | null = null;
   private roughCanvas: RoughCanvas | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private width = 1;
   private height = 1;
   private dpr = 1;
   private rafId: number | null = null;
+  private readonly activePointers = new Map<number, Point>();
+  private pinchPrevDist: number | null = null;
 
   private readonly spatialIndex = new SpatialIndex();
   private readonly roughCache = new RoughDrawableCache();
@@ -182,9 +186,15 @@ export class CanvasEngine {
     | null = null;
   onActivateElement: ((el: CanvasElement) => void) | null = null;
 
-  mount(canvasEl: HTMLCanvasElement, onVisibleChange?: (ids: string[]) => void): void {
+  mount(
+    canvasEl: HTMLCanvasElement,
+    onVisibleChange?: (ids: string[]) => void,
+    hudCanvasEl?: HTMLCanvasElement
+  ): void {
     this.canvas = canvasEl;
+    this.hudCanvas = hudCanvasEl ?? null;
     this.ctx = canvasEl.getContext("2d");
+    this.hudCtx = hudCanvasEl ? hudCanvasEl.getContext("2d") : null;
     this.roughCanvas = rough.canvas(canvasEl);
     this.onVisibleChange = onVisibleChange ?? null;
     this.imageCache.setOnLoad(() => this.scheduleRender());
@@ -200,6 +210,7 @@ export class CanvasEngine {
     canvasEl.addEventListener("dblclick", this.handleDoubleClick);
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
+    window.addEventListener("pointercancel", this.handlePointerCancel);
     window.addEventListener("wheel", this.handleWindowWheelCapture, {
       passive: false,
       capture: true,
@@ -230,10 +241,15 @@ export class CanvasEngine {
     }
     window.removeEventListener("pointermove", this.handlePointerMove);
     window.removeEventListener("pointerup", this.handlePointerUp);
+    window.removeEventListener("pointercancel", this.handlePointerCancel);
     window.removeEventListener("keydown", this.handleKeyDown);
     window.removeEventListener("keyup", this.handleKeyUp);
+    this.activePointers.clear();
+    this.pinchPrevDist = null;
     this.canvas = null;
+    this.hudCanvas = null;
     this.ctx = null;
+    this.hudCtx = null;
     this.roughCanvas = null;
   }
 
@@ -364,10 +380,18 @@ export class CanvasEngine {
     this.width = Math.max(1, rect.width);
     this.height = Math.max(1, rect.height);
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.canvas.width = Math.floor(this.width * this.dpr);
-    this.canvas.height = Math.floor(this.height * this.dpr);
+    const pw = Math.floor(this.width * this.dpr);
+    const ph = Math.floor(this.height * this.dpr);
+    this.canvas.width = pw;
+    this.canvas.height = ph;
     this.canvas.style.width = `${this.width}px`;
     this.canvas.style.height = `${this.height}px`;
+    if (this.hudCanvas) {
+      this.hudCanvas.width = pw;
+      this.hudCanvas.height = ph;
+      this.hudCanvas.style.width = `${this.width}px`;
+      this.hudCanvas.style.height = `${this.height}px`;
+    }
     this.updateVisibleIds();
     this.scheduleRender();
   }
@@ -483,22 +507,35 @@ export class CanvasEngine {
       ctx.restore();
     }
 
+    ctx.restore();
+
+    // Render HUD (selection boxes, handles, anchors, eraser trail, marquee) on top HUD canvas
+    const hud = this.hudCtx ?? ctx;
+    if (this.hudCtx && this.hudCanvas) {
+      this.hudCtx.setTransform(1, 0, 0, 1, 0, 0);
+      this.hudCtx.clearRect(0, 0, this.hudCanvas.width, this.hudCanvas.height);
+    }
+    hud.save();
+    hud.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    hud.scale(cam.zoom, cam.zoom);
+    hud.translate(-cam.x, -cam.y);
+
     // Eraser trail
     if (this.interaction.mode === "erase" && this.interaction.trail.length > 1) {
-      ctx.save();
-      ctx.strokeStyle = theme === "dark" ? "rgba(255,255,255,0.45)" : "rgba(15,23,42,0.3)";
-      ctx.lineWidth = 6 / cam.zoom;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.beginPath();
+      hud.save();
+      hud.strokeStyle = theme === "dark" ? "rgba(255,255,255,0.45)" : "rgba(15,23,42,0.3)";
+      hud.lineWidth = 6 / cam.zoom;
+      hud.lineCap = "round";
+      hud.lineJoin = "round";
+      hud.beginPath();
       const first = this.interaction.trail[0]!;
-      ctx.moveTo(first.x, first.y);
+      hud.moveTo(first.x, first.y);
       for (let i = 1; i < this.interaction.trail.length; i += 1) {
         const p = this.interaction.trail[i]!;
-        ctx.lineTo(p.x, p.y);
+        hud.lineTo(p.x, p.y);
       }
-      ctx.stroke();
-      ctx.restore();
+      hud.stroke();
+      hud.restore();
     }
 
     // Selection outlines & resize handles
@@ -512,24 +549,23 @@ export class CanvasEngine {
     if (selectedBounds.length === 1) {
       const onlyEl = doc.elements[selectedIds[0]!];
       if (onlyEl?.type === "connector") {
-        this.drawConnectorHandles(ctx, onlyEl, cam.zoom);
+        this.drawConnectorHandles(hud, onlyEl, cam.zoom);
       } else {
-        this.drawSelectionBox(ctx, selectedBounds[0]!, cam.zoom, onlyEl?.type !== "stroke");
-        // Draw 4 circular side connection dots outside the selection box
+        this.drawSelectionBox(hud, selectedBounds[0]!, cam.zoom, onlyEl?.type !== "stroke");
         if (onlyEl && isConnectableElement(onlyEl)) {
-          this.drawConnectionAnchors(ctx, onlyEl, cam.zoom, null);
+          this.drawConnectionAnchors(hud, onlyEl, cam.zoom, null);
         }
       }
     } else if (selectedBounds.length > 1) {
       for (const r of selectedBounds) {
-        ctx.save();
-        ctx.strokeStyle = theme === "dark" ? "rgba(96,165,250,0.65)" : "rgba(37,99,235,0.55)";
-        ctx.lineWidth = 1.2 / cam.zoom;
-        ctx.strokeRect(r.x, r.y, r.width, r.height);
-        ctx.restore();
+        hud.save();
+        hud.strokeStyle = theme === "dark" ? "rgba(96,165,250,0.65)" : "rgba(37,99,235,0.55)";
+        hud.lineWidth = 1.2 / cam.zoom;
+        hud.strokeRect(r.x, r.y, r.width, r.height);
+        hud.restore();
       }
       const union = unionBounds(selectedBounds);
-      if (union) this.drawSelectionBox(ctx, union, cam.zoom, false);
+      if (union) this.drawSelectionBox(hud, union, cam.zoom, false);
     }
 
     // Brief focus highlight pulse (Ctrl+K)
@@ -540,13 +576,13 @@ export class CanvasEngine {
         const b = getElementBounds(target);
         const alpha = Math.min(1, remaining / 400);
         const pad = 10 / cam.zoom;
-        ctx.save();
-        ctx.strokeStyle = `rgba(37, 99, 235, ${alpha * 0.9})`;
-        ctx.lineWidth = 3 / cam.zoom;
-        ctx.beginPath();
-        ctx.roundRect(b.x - pad, b.y - pad, b.width + pad * 2, b.height + pad * 2, 12 / cam.zoom);
-        ctx.stroke();
-        ctx.restore();
+        hud.save();
+        hud.strokeStyle = `rgba(37, 99, 235, ${alpha * 0.9})`;
+        hud.lineWidth = 3 / cam.zoom;
+        hud.beginPath();
+        hud.roundRect(b.x - pad, b.y - pad, b.width + pad * 2, b.height + pad * 2, 12 / cam.zoom);
+        hud.stroke();
+        hud.restore();
         this.scheduleRender();
       } else {
         this.highlightId = null;
@@ -560,22 +596,22 @@ export class CanvasEngine {
     ) {
       const targetEl = doc.elements[this.interaction.snapTarget.elementId];
       if (targetEl) {
-        this.drawConnectionAnchors(ctx, targetEl, cam.zoom, this.interaction.snapTarget.side);
+        this.drawConnectionAnchors(hud, targetEl, cam.zoom, this.interaction.snapTarget.side);
       }
     }
 
     if (this.interaction.mode === "marquee") {
       const mr = normalizeRect(this.interaction.startWorld, this.interaction.currentWorld);
-      ctx.save();
-      ctx.fillStyle = "rgba(37, 99, 235, 0.1)";
-      ctx.strokeStyle = "#2563eb";
-      ctx.lineWidth = 1.2 / cam.zoom;
-      ctx.fillRect(mr.x, mr.y, mr.width, mr.height);
-      ctx.strokeRect(mr.x, mr.y, mr.width, mr.height);
-      ctx.restore();
+      hud.save();
+      hud.fillStyle = "rgba(37, 99, 235, 0.1)";
+      hud.strokeStyle = "#2563eb";
+      hud.lineWidth = 1.2 / cam.zoom;
+      hud.fillRect(mr.x, mr.y, mr.width, mr.height);
+      hud.strokeRect(mr.x, mr.y, mr.width, mr.height);
+      hud.restore();
     }
 
-    ctx.restore();
+    hud.restore();
   }
 
   private drawShape(ctx: CanvasRenderingContext2D, el: ShapeElement): void {
@@ -950,6 +986,15 @@ export class CanvasEngine {
     const snap = this.snapshot;
     if (!snap || !this.canvas) return;
     const screenPt = this.localPoint(e);
+    if (e.pointerType === "touch") {
+      this.activePointers.set(e.pointerId, screenPt);
+      if (this.activePointers.size === 2) {
+        const pts = Array.from(this.activePointers.values());
+        this.pinchPrevDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
+        this.interaction = { mode: "idle" };
+        return;
+      }
+    }
     const worldPt = screenToWorld(screenPt, snap.camera);
     const store = useCanvasStore.getState();
     const style = store.style;
@@ -1173,6 +1218,20 @@ export class CanvasEngine {
     const snap = this.snapshot;
     if (!snap || !this.canvas) return;
     const screenPt = this.localPoint(e);
+    if (this.activePointers.has(e.pointerId)) {
+      this.activePointers.set(e.pointerId, screenPt);
+      if (this.activePointers.size === 2 && this.pinchPrevDist !== null) {
+        const pts = Array.from(this.activePointers.values());
+        const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
+        if (dist > 4 && this.pinchPrevDist > 4) {
+          const mid = { x: (pts[0]!.x + pts[1]!.x) / 2, y: (pts[0]!.y + pts[1]!.y) / 2 };
+          const ratio = dist / this.pinchPrevDist;
+          useCanvasStore.getState().setCamera(zoomAroundPoint(snap.camera, mid, snap.camera.zoom * ratio));
+        }
+        this.pinchPrevDist = dist;
+        return;
+      }
+    }
     const worldPt = screenToWorld(screenPt, snap.camera);
     const store = useCanvasStore.getState();
 
@@ -1485,7 +1544,18 @@ export class CanvasEngine {
     }
   };
 
-  private handlePointerUp = (): void => {
+  private handlePointerCancel = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size < 2) {
+      this.pinchPrevDist = null;
+    }
+  };
+
+  private handlePointerUp = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size < 2) {
+      this.pinchPrevDist = null;
+    }
     const mode = this.interaction;
     if (mode.mode === "idle") return;
     const store = useCanvasStore.getState();

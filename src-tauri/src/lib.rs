@@ -55,25 +55,6 @@ fn apply_tool_window_style(win: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "windows"))]
 fn apply_tool_window_style(_win: &tauri::WebviewWindow) {}
 
-#[cfg(target_os = "windows")]
-fn disable_webview_native_zoom(win: &tauri::WebviewWindow) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings5;
-    use windows::core::Interface;
-    let _ = win.with_webview(|webview| unsafe {
-        if let Ok(core) = webview.controller().CoreWebView2() {
-            if let Ok(settings) = core.Settings() {
-                let _ = settings.SetIsZoomControlEnabled(false);
-                if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
-                    let _ = settings5.SetIsPinchZoomEnabled(false);
-                }
-            }
-        }
-    });
-}
-
-#[cfg(not(target_os = "windows"))]
-fn disable_webview_native_zoom(_win: &tauri::WebviewWindow) {}
-
 fn show_and_focus_window(app: &tauri::AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         if label == "quick-note" {
@@ -306,12 +287,10 @@ pub fn run() {
                 .skip_taskbar(true)
                 .center()
                 .visible(!start_hidden)
-                .zoom_hotkeys_enabled(false)
                 .initialization_script(&init_script)
                 .build()?;
 
             apply_tool_window_style(&main_win);
-            disable_webview_native_zoom(&main_win);
 
             let quick_win = WebviewWindowBuilder::new(
                 app,
@@ -333,7 +312,6 @@ pub fn run() {
             .build()?;
 
             apply_tool_window_style(&quick_win);
-            disable_webview_native_zoom(&quick_win);
 
             Ok(())
         })
