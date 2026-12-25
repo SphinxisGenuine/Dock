@@ -272,7 +272,8 @@ export function App() {
                           position: "absolute",
                           left: 0,
                           top: 0,
-                          zIndex: orderIdx + 1,
+                          // Selected cards render above unselected ones so the selection box never wraps a half-covered card
+                          zIndex: selectedSet.has(el.id) ? visibleIds.length + orderIdx + 1 : orderIdx + 1,
                           pointerEvents: "none",
                         }}
                       >
@@ -310,7 +311,7 @@ export function App() {
                             left: 0,
                             top: 0,
                             overflow: "visible",
-                            zIndex: visibleIds.length + 5,
+                            zIndex: visibleIds.length * 2 + 5,
                             pointerEvents: "none",
                           }}
                         >

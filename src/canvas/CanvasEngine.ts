@@ -148,6 +148,10 @@ function drawArrowhead(
   ctx.stroke();
 }
 
+function isDomCardElement(el: CanvasElement): boolean {
+  return el.type === "note" || el.type === "file" || el.type === "link" || el.type === "pdf";
+}
+
 export class CanvasEngine {
   private canvas: HTMLCanvasElement | null = null;
   private hudCanvas: HTMLCanvasElement | null = null;
@@ -950,13 +954,19 @@ export class CanvasEngine {
     if (!snap) return null;
     const candidates = new Set(this.spatialIndex.queryPoint(worldPt, 10 / snap.camera.zoom));
     const { zOrder, elements } = snap.document;
-    for (let i = zOrder.length - 1; i >= 0; i -= 1) {
-      const id = zOrder[i]!;
-      if (!candidates.has(id)) continue;
-      const el = elements[id];
-      if (!el) continue;
-      if (hitTestElement(worldPt, el, snap.camera.zoom)) {
-        return el;
+    // Selected DOM cards are drawn above other cards (see App overlay z-index), so hit-test them first
+    // to keep clicks consistent with what is visible on screen.
+    const selected = new Set(snap.selectedIds);
+    for (const preferSelected of [true, false]) {
+      for (let i = zOrder.length - 1; i >= 0; i -= 1) {
+        const id = zOrder[i]!;
+        if (!candidates.has(id)) continue;
+        const el = elements[id];
+        if (!el) continue;
+        if (preferSelected && !(selected.has(id) && isDomCardElement(el))) continue;
+        if (hitTestElement(worldPt, el, snap.camera.zoom)) {
+          return el;
+        }
       }
     }
     return null;
