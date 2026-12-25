@@ -217,18 +217,26 @@ function ingestTextOrUrls(text: string, html: string, worldPoint: Point): boolea
   const kind = classifyText(trimmed);
 
   if (kind === "text") {
-    const width = Math.max(120, Math.min(600, Math.round(trimmed.length * 10.5 + 24)));
+    const wrappedWidth = Math.max(160, Math.min(440, Math.round(trimmed.length * 10.2 + 28)));
+    const approxLines = Math.max(1, Math.ceil((trimmed.length * 10.2) / Math.max(1, wrappedWidth - 20)));
+    const height = Math.max(36, Math.round(approxLines * 25 + 12));
+    const textColor =
+      store.style.strokeColor === "#181a1f" || store.style.strokeColor === "#eceef2"
+        ? store.theme === "dark"
+          ? "#e2e8f0"
+          : "#1e293b"
+        : store.style.strokeColor;
     const el: TextElement = {
       id: `text-${crypto.randomUUID().slice(0, 8)}`,
       type: "text",
       x: worldPoint.x,
       y: worldPoint.y,
-      width,
-      height: 36,
+      width: wrappedWidth,
+      height,
       opacity: 1,
       text: trimmed,
       fontSize: 18,
-      color: store.style.strokeColor,
+      color: textColor,
       align: "left",
       fontFamily: "sans",
       createdAt: now,
@@ -238,7 +246,7 @@ function ingestTextOrUrls(text: string, html: string, worldPoint: Point): boolea
     store.select([el.id]);
   } else {
     const lines = trimmed.split(/\r?\n/).length;
-    const height = Math.max(160, Math.min(520, lines * 24 + 56));
+    const height = Math.max(168, Math.min(520, lines * 24 + 58));
     const el: NoteElement = {
       id: `note-${crypto.randomUUID().slice(0, 8)}`,
       type: "note",
@@ -249,7 +257,7 @@ function ingestTextOrUrls(text: string, html: string, worldPoint: Point): boolea
       opacity: 1,
       content: trimmed,
       backgroundColor: store.style.noteColor,
-      textColor: store.theme === "dark" ? "#f1f3f5" : "#1f2328",
+      textColor: store.theme === "dark" ? "#f5f2e8" : "#292524",
       createdAt: now,
       updatedAt: now,
     };

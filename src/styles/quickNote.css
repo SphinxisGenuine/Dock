@@ -121,23 +121,30 @@
   display: flex;
   flex-direction: column;
   position: relative;
+  contain: layout style;
 }
 
 .qn-textarea {
   flex: 1;
   width: 100%;
   height: 100%;
-  padding: 18px 20px;
+  padding: 18px 22px;
   border: none;
   outline: none;
   resize: none;
   background: transparent;
   color: var(--qn-text);
   font-size: 14.5px;
-  line-height: 1.65;
+  line-height: 1.68;
   letter-spacing: -0.005em;
   caret-color: var(--qn-accent);
   overflow-y: auto;
+  tab-size: 2;
+}
+
+.qn-textarea::selection,
+.qn-title-input::selection {
+  background: rgba(96, 165, 250, 0.28);
 }
 
 .qn-textarea::placeholder {
@@ -148,12 +155,44 @@
   flex: 1;
   width: 100%;
   height: 100%;
-  padding: 18px 20px;
+  padding: 18px 22px;
   overflow-y: auto;
   color: var(--qn-text);
   font-size: 14.5px;
-  line-height: 1.65;
+  line-height: 1.68;
   word-break: break-word;
+}
+
+.qn-preview h1,
+.qn-preview h2,
+.qn-preview h3 {
+  margin: 0 0 8px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #f8fafc;
+}
+.qn-preview h1 { font-size: 18px; }
+.qn-preview h2 { font-size: 16px; }
+.qn-preview h3 { font-size: 14.5px; }
+.qn-preview p { margin: 0 0 10px; }
+.qn-preview p:last-child { margin-bottom: 0; }
+.qn-preview ul,
+.qn-preview ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+.qn-preview code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.qn-preview blockquote {
+  margin: 0 0 10px;
+  padding-left: 12px;
+  border-left: 2.5px solid rgba(96, 165, 250, 0.6);
+  color: var(--qn-text-secondary);
 }
 
 .qn-preview-empty {
@@ -238,7 +277,7 @@
 
 .qn-save-btn {
   height: 26px;
-  padding: 0 10px;
+  padding: 0 8px 0 10px;
   border: 1px solid var(--qn-border-strong);
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.06);
@@ -250,6 +289,16 @@
   gap: 5px;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.qn-kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--qn-text-secondary);
 }
 
 .qn-save-btn:hover:not(:disabled) {

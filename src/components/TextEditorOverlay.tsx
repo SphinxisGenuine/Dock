@@ -29,6 +29,9 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
   const setEditingId = useCanvasStore((s) => s.setEditingId);
   const setStyle = useCanvasStore((s) => s.setStyle);
 
+  const elementRef = useRef(element);
+  elementRef.current = element;
+
   useEffect(() => {
     const ta = ref.current;
     if (!ta) return;
@@ -45,11 +48,25 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
   };
 
   const commit = () => {
-    if (!element.text.trim()) {
-      applyOps({ type: "delete", ids: [element.id] });
+    const cur = elementRef.current;
+    if (!cur.text.trim()) {
+      applyOps({ type: "delete", ids: [cur.id] });
     }
     setEditingId(null);
   };
+
+  useEffect(() => {
+    const onOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (ref.current && (target === ref.current || ref.current.contains(target))) return;
+      if (target.closest(".toolbar-wrap")) return;
+      commit();
+    };
+    window.addEventListener("pointerdown", onOutsidePointerDown, true);
+    return () => window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [element.id]);
 
   const fontFamily =
     element.fontFamily === "hand"

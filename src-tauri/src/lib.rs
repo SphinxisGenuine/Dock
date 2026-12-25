@@ -109,14 +109,20 @@ pub fn run() {
             open_main_from_quick_note,
             quit_app,
         ])
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 if window.label() == "main" {
                     let _ = window.emit("parking://flush-save", ());
                 }
                 let _ = window.hide();
             }
+            WindowEvent::Focused(true) => {
+                if window.label() == "quick-note" {
+                    let _ = window.emit("parking://quick-note-focus", ());
+                }
+            }
+            _ => {}
         })
         .setup(move |app| {
             let args: Vec<String> = std::env::args().skip(1).collect();
@@ -183,6 +189,7 @@ pub fn run() {
                 .resizable(true)
                 .center()
                 .visible(!start_hidden)
+                .zoom_hotkeys_enabled(false)
                 .initialization_script(&init_script)
                 .build()?;
 
@@ -196,10 +203,12 @@ pub fn run() {
             .min_inner_size(400.0, 260.0)
             .resizable(true)
             .decorations(false)
+            .shadow(true)
             .always_on_top(true)
             .skip_taskbar(true)
             .center()
             .visible(false)
+            .zoom_hotkeys_enabled(false)
             .initialization_script(&init_script)
             .build()?;
 

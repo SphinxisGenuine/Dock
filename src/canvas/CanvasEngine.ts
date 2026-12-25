@@ -149,6 +149,7 @@ function drawArrowhead(
 
 export class CanvasEngine {
   private canvas: HTMLCanvasElement | null = null;
+  private wheelTarget: HTMLElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private roughCanvas: RoughCanvas | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -194,11 +195,12 @@ export class CanvasEngine {
       this.resizeObserver.observe(canvasEl.parentElement);
     }
 
+    this.wheelTarget = canvasEl.parentElement ?? canvasEl;
     canvasEl.addEventListener("pointerdown", this.handlePointerDown);
     canvasEl.addEventListener("dblclick", this.handleDoubleClick);
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
-    canvasEl.addEventListener("wheel", this.handleWheel, { passive: false });
+    this.wheelTarget.addEventListener("wheel", this.handleWheel, { passive: false });
     window.addEventListener("keydown", this.handleKeyDown);
     window.addEventListener("keyup", this.handleKeyUp);
 
@@ -213,10 +215,13 @@ export class CanvasEngine {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
 
+    if (this.wheelTarget) {
+      this.wheelTarget.removeEventListener("wheel", this.handleWheel);
+      this.wheelTarget = null;
+    }
     if (this.canvas) {
       this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
       this.canvas.removeEventListener("dblclick", this.handleDoubleClick);
-      this.canvas.removeEventListener("wheel", this.handleWheel);
     }
     window.removeEventListener("pointermove", this.handlePointerMove);
     window.removeEventListener("pointerup", this.handlePointerUp);
@@ -333,6 +338,15 @@ export class CanvasEngine {
       y: center.y - this.height / 2,
       zoom: 1,
     });
+  }
+
+  zoomBy(factor: number): void {
+    const snap = this.snapshot;
+    if (!snap) return;
+    const screenCenter = { x: this.width / 2, y: this.height / 2 };
+    useCanvasStore
+      .getState()
+      .setCamera(zoomAroundPoint(snap.camera, screenCenter, snap.camera.zoom * factor));
   }
 
   requestRender(): void {
@@ -758,12 +772,33 @@ export class CanvasEngine {
     ctx.font = `${el.italic ? "italic " : ""}${el.bold ? "700 " : ""}${el.fontSize}px ${family}`;
     ctx.textBaseline = "top";
     ctx.textAlign = el.align;
-    const lines = el.text.split("\n");
+
+    const maxWidth = Math.max(40, el.width - 6);
+    const wrappedLines: string[] = [];
+    for (const rawLine of el.text.split("\n")) {
+      if (!rawLine) {
+        wrappedLines.push("");
+        continue;
+      }
+      const words = rawLine.split(/(\s+)/);
+      let current = "";
+      for (const part of words) {
+        const candidate = current + part;
+        if (current && ctx.measureText(candidate).width > maxWidth) {
+          wrappedLines.push(current.trimEnd());
+          current = part.trimStart();
+        } else {
+          current = candidate;
+        }
+      }
+      if (current) wrappedLines.push(current);
+    }
+
     const lineHeight = el.fontSize * 1.38;
     const anchorX =
       el.align === "center" ? el.x + el.width / 2 : el.align === "right" ? el.x + el.width : el.x;
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i] ?? "";
+    for (let i = 0; i < wrappedLines.length; i += 1) {
+      const line = wrappedLines[i] ?? "";
       const y = el.y + 2 + i * lineHeight;
       ctx.fillText(line, anchorX + 2, y);
       if (el.underline && line.length > 0) {
@@ -1496,21 +1531,44 @@ export class CanvasEngine {
     this.scheduleRender();
   };
 
+  private isScrollableChild(target: EventTarget | null): boolean {
+    let el = target instanceof HTMLElement ? target : null;
+    while (el && el !== this.wheelTarget && el !== this.canvas) {
+      const style = window.getComputedStyle(el);
+      const canScrollY =
+        (style.overflowY === "auto" || style.overflowY === "scroll") &&
+        el.scrollHeight > el.clientHeight + 2;
+      const canScrollX =
+        (style.overflowX === "auto" || style.overflowX === "scroll") &&
+        el.scrollWidth > el.clientWidth + 2;
+      if (canScrollY || canScrollX || el.closest("[data-floating-panel]")) {
+        return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
+
   private handleWheel = (e: WheelEvent): void => {
     const snap = this.snapshot;
     if (!snap) return;
+    if (this.isScrollableChild(e.target)) return;
     e.preventDefault();
     const screenPt = this.localPoint(e);
     const cam = snap.camera;
     const store = useCanvasStore.getState();
 
-    if (e.ctrlKey || e.metaKey) {
-      const factor = Math.exp(-e.deltaY * 0.0022);
+    const unitScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+    const dx = e.deltaX * unitScale;
+    const dy = e.deltaY * unitScale;
+
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      const factor = Math.exp(-dy * 0.0024);
       store.setCamera(zoomAroundPoint(cam, screenPt, cam.zoom * factor));
     } else {
       store.setCamera({
-        x: cam.x + e.deltaX / cam.zoom,
-        y: cam.y + e.deltaY / cam.zoom,
+        x: cam.x + dx / cam.zoom,
+        y: cam.y + dy / cam.zoom,
         zoom: cam.zoom,
       });
     }
@@ -1567,6 +1625,21 @@ export class CanvasEngine {
       store.select([]);
       store.setEditingId(null);
       store.setTool("select");
+      return;
+    }
+    if (mod && (e.key === "=" || e.key === "+")) {
+      e.preventDefault();
+      this.zoomBy(1.18);
+      return;
+    }
+    if (mod && (e.key === "-" || e.key === "_")) {
+      e.preventDefault();
+      this.zoomBy(1 / 1.18);
+      return;
+    }
+    if (mod && e.key === "0") {
+      e.preventDefault();
+      this.resetZoom();
       return;
     }
     if (e.shiftKey && e.key === "1") {

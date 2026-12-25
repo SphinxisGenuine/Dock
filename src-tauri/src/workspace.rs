@@ -744,8 +744,8 @@ impl WorkspaceManager {
                 "height": height,
                 "opacity": 1.0,
                 "content": markdown,
-                "backgroundColor": "#2d2a1e",
-                "textColor": "#f1f3f5",
+                "backgroundColor": "#1f2433",
+                "textColor": "#eef2ff",
                 "createdAt": now,
                 "updatedAt": now,
             });

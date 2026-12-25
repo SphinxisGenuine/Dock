@@ -1,9 +1,11 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
 } from "react";
 import { Check, LayoutGrid, Plus, RotateCcw, X } from "lucide-react";
@@ -501,6 +503,49 @@ export function QuickNoteWindow() {
 
   const hasContent = hasQuickNoteContent(title, content);
 
+  const renderedPreview = useMemo(() => {
+    if (!previewMode) return null;
+    return hasQuickNoteContent("", content) ? renderSafeMarkdown(content) : null;
+  }, [previewMode, content]);
+
+  const handleTextareaKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.key !== "Tab") return;
+      e.preventDefault();
+      const ta = e.currentTarget;
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const val = ta.value;
+
+      let nextVal: string;
+      let nextStart: number;
+      let nextEnd: number;
+
+      if (e.shiftKey) {
+        const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+        if (val.slice(lineStart, lineStart + 2) === "  ") {
+          nextVal = val.slice(0, lineStart) + val.slice(lineStart + 2);
+          nextStart = Math.max(lineStart, start - 2);
+          nextEnd = Math.max(lineStart, end - 2);
+        } else {
+          return;
+        }
+      } else {
+        nextVal = `${val.slice(0, start)}  ${val.slice(end)}`;
+        nextStart = start + 2;
+        nextEnd = start + 2;
+      }
+
+      setContent(nextVal);
+      contentRef.current = nextVal;
+      scheduleDraftSave(titleRef.current, nextVal);
+      requestAnimationFrame(() => {
+        ta.setSelectionRange(nextStart, nextEnd);
+      });
+    },
+    [scheduleDraftSave]
+  );
+
   return (
     <div className="quick-note-shell">
       <header className="qn-header" data-tauri-drag-region>
@@ -573,11 +618,7 @@ export function QuickNoteWindow() {
       <main className="qn-body">
         {previewMode ? (
           <div className="qn-preview" aria-label="Markdown preview">
-            {hasQuickNoteContent("", content) ? (
-              renderSafeMarkdown(content)
-            ) : (
-              <p className="qn-preview-empty">Nothing to preview yet.</p>
-            )}
+            {renderedPreview ?? <p className="qn-preview-empty">Nothing to preview yet.</p>}
           </div>
         ) : (
           <textarea
@@ -585,6 +626,7 @@ export function QuickNoteWindow() {
             className="qn-textarea"
             value={content}
             onChange={handleContentChange}
+            onKeyDown={handleTextareaKeyDown}
             placeholder="Start writing..."
             aria-label="Quick note content"
             spellCheck
@@ -620,6 +662,7 @@ export function QuickNoteWindow() {
           >
             <Check size={13} strokeWidth={2.4} />
             <span>Save</span>
+            <kbd className="qn-kbd">Ctrl+S</kbd>
           </button>
 
           <button

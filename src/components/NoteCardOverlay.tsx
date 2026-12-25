@@ -15,6 +15,7 @@ export const NoteCardOverlay = memo(function NoteCardOverlay({
   isEditing,
   isSelected,
 }: NoteCardOverlayProps) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const applyOps = useCanvasStore((s) => s.applyOps);
   const setEditingId = useCanvasStore((s) => s.setEditingId);
@@ -28,6 +29,19 @@ export const NoteCardOverlay = memo(function NoteCardOverlay({
       textareaRef.current.setSelectionRange(len, len);
     }
   }, [isEditing]);
+
+  useEffect(() => {
+    if (!isEditing) return;
+    const onOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (cardRef.current && cardRef.current.contains(target)) return;
+      if (target.closest(".toolbar-wrap")) return;
+      setEditingId(null);
+    };
+    window.addEventListener("pointerdown", onOutsidePointerDown, true);
+    return () => window.removeEventListener("pointerdown", onOutsidePointerDown, true);
+  }, [isEditing, setEditingId]);
 
   const renderedMarkdown = useMemo(
     () => (element.content.trim() ? renderSafeMarkdown(element.content) : null),
@@ -58,6 +72,8 @@ export const NoteCardOverlay = memo(function NoteCardOverlay({
 
   return (
     <div
+      ref={cardRef}
+      className="note-card-overlay"
       style={{
         position: "absolute",
         left: element.x,
@@ -66,12 +82,13 @@ export const NoteCardOverlay = memo(function NoteCardOverlay({
         height: element.height,
         background: element.backgroundColor,
         color: element.textColor,
-        borderRadius: 10,
+        borderRadius: 12,
+        borderTop: "3px solid rgba(245, 158, 11, 0.72)",
         boxShadow: isSelected
           ? "0 0 0 1.5px var(--accent), var(--shadow-md)"
-          : "var(--shadow-sm)",
+          : "0 4px 14px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(128, 128, 128, 0.16)",
         opacity: element.opacity,
-        padding: "12px 14px",
+        padding: "11px 14px 13px",
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",

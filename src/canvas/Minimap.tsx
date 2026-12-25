@@ -116,12 +116,18 @@ export function Minimap({ document, theme, viewportWidth, viewportHeight }: Mini
             item.type === "pdf"
               ? "#e11d48"
               : item.type === "link"
-                ? "#2563eb"
+                ? "#3b82f6"
                 : item.type === "note"
-                  ? "#eab308"
-                  : theme === "dark"
-                    ? "rgba(255,255,255,0.42)"
-                    : "rgba(15,23,42,0.34)";
+                  ? "#f59e0b"
+                  : item.type === "text"
+                    ? "#10b981"
+                    : item.type === "image"
+                      ? "#a855f7"
+                      : item.type === "file"
+                        ? "#06b6d4"
+                        : theme === "dark"
+                          ? "rgba(255,255,255,0.42)"
+                          : "rgba(15,23,42,0.34)";
           octx.fillRect(
             (b.x - minX) * scale,
             (b.y - minY) * scale,

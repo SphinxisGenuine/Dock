@@ -81,7 +81,7 @@ function defaultStrokeForTheme(theme: ThemeMode): string {
 }
 
 function defaultNoteColorForTheme(theme: ThemeMode): string {
-  return theme === "dark" ? "#2d2a1e" : "#fff7cc";
+  return theme === "dark" ? "#262318" : "#fef9e7";
 }
 
 function applyElementDiff(

@@ -422,6 +422,38 @@ textarea {
   box-shadow: 0 0 0 2px var(--bg-surface-solid), 0 0 0 3.5px var(--accent);
 }
 
+/* Note card Markdown typography */
+.note-card-overlay h1,
+.note-card-overlay h2,
+.note-card-overlay h3 {
+  margin: 0 0 6px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.note-card-overlay h1 { font-size: 15.5px; }
+.note-card-overlay h2 { font-size: 14.5px; }
+.note-card-overlay h3 { font-size: 13.5px; }
+.note-card-overlay p { margin: 0 0 6px; }
+.note-card-overlay p:last-child { margin-bottom: 0; }
+.note-card-overlay ul,
+.note-card-overlay ol {
+  margin: 0 0 6px;
+  padding-left: 18px;
+}
+.note-card-overlay code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.16);
+}
+.note-card-overlay blockquote {
+  margin: 0 0 6px;
+  padding-left: 10px;
+  border-left: 2.5px solid rgba(245, 158, 11, 0.6);
+  opacity: 0.9;
+}
+
 /* PDF selectable text layer */
 .pdf-text-layer span {
   color: transparent;

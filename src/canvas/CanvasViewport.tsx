@@ -179,30 +179,78 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
 
       {children}
 
-      <button
-        ref={zoomBtnRef}
-        onClick={() => engine.resetZoom()}
-        title="Reset zoom (Shift+0) · Fit all (Shift+1)"
+      <div
         style={{
           position: "absolute",
           bottom: 16,
           left: 16,
           height: 30,
-          padding: "0 10px",
+          display: "inline-flex",
+          alignItems: "center",
           borderRadius: 8,
-          border: "none",
           background: "var(--bg-surface)",
           backdropFilter: "blur(10px)",
           boxShadow: "var(--shadow-sm)",
           color: "var(--text-secondary)",
-          fontSize: 12,
-          fontWeight: 600,
-          cursor: "pointer",
           zIndex: 25,
+          overflow: "hidden",
         }}
       >
-        {zoomPct}%
-      </button>
+        <button
+          onClick={() => engine.zoomBy(1 / 1.2)}
+          title="Zoom out (Ctrl+- or Ctrl+Wheel)"
+          aria-label="Zoom out"
+          style={{
+            width: 28,
+            height: "100%",
+            border: "none",
+            background: "transparent",
+            color: "inherit",
+            fontSize: 14,
+            fontWeight: 600,
+            cursor: "pointer",
+          }}
+        >
+          −
+        </button>
+        <button
+          ref={zoomBtnRef}
+          onClick={() => engine.resetZoom()}
+          title="Reset zoom (Ctrl+0 / Shift+0) · Fit all (Shift+1)"
+          style={{
+            height: "100%",
+            minWidth: 48,
+            padding: "0 6px",
+            border: "none",
+            borderLeft: "1px solid var(--border-subtle)",
+            borderRight: "1px solid var(--border-subtle)",
+            background: "transparent",
+            color: "inherit",
+            fontSize: 12,
+            fontWeight: 600,
+            cursor: "pointer",
+          }}
+        >
+          {zoomPct}%
+        </button>
+        <button
+          onClick={() => engine.zoomBy(1.2)}
+          title="Zoom in (Ctrl++ or Ctrl+Wheel)"
+          aria-label="Zoom in"
+          style={{
+            width: 28,
+            height: "100%",
+            border: "none",
+            background: "transparent",
+            color: "inherit",
+            fontSize: 14,
+            fontWeight: 600,
+            cursor: "pointer",
+          }}
+        >
+          +
+        </button>
+      </div>
     </div>
   );
 }
