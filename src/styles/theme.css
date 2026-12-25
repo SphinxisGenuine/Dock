@@ -129,6 +129,20 @@ textarea {
   color: var(--text-primary);
 }
 
+/* Dock wordmark (src/assets/dock-wordmark.svg) used as a mask so it follows the theme text colour */
+.brand-wordmark {
+  display: block;
+  width: 30px;
+  height: 23px;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
 .tab-btn {
   display: inline-flex;
   align-items: center;
@@ -477,4 +491,10 @@ textarea {
 
 .spin {
   animation: parking-spin 0.9s linear infinite;
+}
+
+/* Long README/Markdown files: skip layout & paint for blocks scrolled out of view */
+.md-reader-article > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.65em;
 }

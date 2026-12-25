@@ -19,7 +19,7 @@ const FETCH_TIMEOUT_MS: u64 = 6000;
 const MAX_REDIRECTS: usize = 5;
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
-const USER_AGENT: &str = "PARKING/0.1 (local-first canvas link preview)";
+const USER_AGENT: &str = "Dock/0.1 (local-first canvas link preview)";
 
 static NUMERIC_ENTITY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"&#(\d+);").expect("valid regex"));

@@ -5,18 +5,26 @@ export type ImageTier = "sm" | "md" | "cover" | "orig";
 interface CacheEntry {
   img: HTMLImageElement;
   status: "loading" | "ready" | "error";
+  /** Estimated decoded size (RGBA) once loaded. */
+  bytes: number;
 }
 
+/** Decoded-bitmap budget. Count alone is unsafe: 300 full-resolution originals can be several GB. */
+const DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
+
 /**
- * O(1) LRU image mip cache using JS Map insertion order.
+ * O(1) LRU image mip cache using JS Map insertion order, bounded by entry count and decoded bytes.
  */
 export class ImageCache {
   private readonly entries = new Map<string, CacheEntry>();
   private readonly maxEntries: number;
+  private readonly maxBytes: number;
+  private totalBytes = 0;
   private onLoadCallback: (() => void) | null = null;
 
-  constructor(maxEntries = 300) {
+  constructor(maxEntries = 300, maxBytes = DEFAULT_MAX_BYTES) {
     this.maxEntries = maxEntries;
+    this.maxBytes = maxBytes;
   }
 
   setOnLoad(cb: () => void): void {
@@ -63,25 +71,24 @@ export class ImageCache {
     if (this.entries.has(key)) return;
 
     while (this.entries.size >= this.maxEntries) {
-      const oldestKey = this.entries.keys().next().value;
-      if (oldestKey === undefined) break;
-      const oldest = this.entries.get(oldestKey);
-      this.entries.delete(oldestKey);
-      if (oldest) {
-        oldest.img.onload = null;
-        oldest.img.onerror = null;
-        oldest.img.src = "";
-      }
+      if (!this.evictOldest()) break;
     }
 
     const img = new Image();
     img.decoding = "async";
-    const entry: CacheEntry = { img, status: "loading" };
+    const entry: CacheEntry = { img, status: "loading", bytes: 0 };
     this.entries.set(key, entry);
 
     img.onload = () => {
+      if (this.entries.get(key) !== entry) return;
       entry.status = "ready";
-      if (this.entries.has(key)) this.touch(key, entry);
+      entry.bytes = Math.max(1, img.naturalWidth * img.naturalHeight * 4);
+      this.totalBytes += entry.bytes;
+      this.touch(key, entry);
+      // Evict least-recently-used bitmaps over budget, never the one that just arrived
+      while (this.totalBytes > this.maxBytes && this.entries.size > 1) {
+        if (!this.evictOldest(key)) break;
+      }
       this.onLoadCallback?.();
     };
     img.onerror = () => {
@@ -91,6 +98,19 @@ export class ImageCache {
     img.src = tier === "orig" ? assetUrl(assetId) : thumbUrl(assetId, tier);
   }
 
+  private evictOldest(protectKey?: string): boolean {
+    for (const [key, entry] of this.entries) {
+      if (key === protectKey) continue;
+      this.entries.delete(key);
+      this.totalBytes -= entry.bytes;
+      entry.img.onload = null;
+      entry.img.onerror = null;
+      entry.img.src = "";
+      return true;
+    }
+    return false;
+  }
+
   clear(): void {
     for (const entry of this.entries.values()) {
       entry.img.onload = null;
@@ -98,5 +118,6 @@ export class ImageCache {
       entry.img.src = "";
     }
     this.entries.clear();
+    this.totalBytes = 0;
   }
 }

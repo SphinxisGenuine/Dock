@@ -1,5 +1,5 @@
 import { api } from "../lib/api";
-import { getPdfJs } from "./pdfWorker";
+import { loadPdfJs } from "./pdfWorker";
 
 export interface ExtractedPdfInfo {
   pageCount: number;
@@ -8,7 +8,7 @@ export interface ExtractedPdfInfo {
 }
 
 export async function extractPdfCover(file: File): Promise<ExtractedPdfInfo> {
-  const pdfjs = getPdfJs();
+  const pdfjs = await loadPdfJs();
   const data = new Uint8Array(await file.arrayBuffer());
   const loadingTask = pdfjs.getDocument({ data });
   const pdf = await loadingTask.promise;

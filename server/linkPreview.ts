@@ -14,7 +14,7 @@ const FETCH_TIMEOUT_MS = 6000;
 const MAX_REDIRECTS = 5;
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const USER_AGENT = "PARKING/0.1 (local-first canvas link preview)";
+const USER_AGENT = "Dock/0.1 (local-first canvas link preview)";
 
 export interface LinkPreviewDeps {
   fetchFn?: typeof fetch;

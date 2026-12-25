@@ -100,6 +100,7 @@ export const LinkCardOverlay = memo(function LinkCardOverlay({
           }}
         >
           <img
+            decoding="async"
             src={thumbUrl(element.thumbnailAssetId!, "md")}
             alt=""
             draggable={false}
@@ -170,6 +171,7 @@ export const LinkCardOverlay = memo(function LinkCardOverlay({
             {isX &&
               (element.faviconAssetId ? (
                 <img
+                  decoding="async"
                   src={thumbUrl(element.faviconAssetId, "sm")}
                   alt=""
                   width={13}
@@ -183,6 +185,7 @@ export const LinkCardOverlay = memo(function LinkCardOverlay({
             {element.platform === "generic" &&
               (element.faviconAssetId ? (
                 <img
+                  decoding="async"
                   src={thumbUrl(element.faviconAssetId, "sm")}
                   alt=""
                   width={12}

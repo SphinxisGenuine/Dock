@@ -424,7 +424,7 @@ export async function startServer(argv: string[] = process.argv.slice(2)): Promi
       port,
     },
     (info) => {
-      console.log(`PARKING server listening on http://${DEFAULT_HOST}:${info.port}`);
+      console.log(`Dock server listening on http://${DEFAULT_HOST}:${info.port}`);
       console.log(`Active workspace: ${active.folderPath}`);
     }
   );
@@ -436,7 +436,7 @@ const isDirectEntry =
 
 if (isDirectEntry) {
   startServer().catch((err) => {
-    console.error("Failed to start PARKING server:", err);
+    console.error("Failed to start Dock server:", err);
     process.exit(1);
   });
 }

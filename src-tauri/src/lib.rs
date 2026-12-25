@@ -302,7 +302,7 @@ pub fn run() {
             let init_script = format!("window.__PARKING_API_BASE__ = \"{api_base}\";");
 
             let main_win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("PARKING — Local Canvas")
+                .title("Dock")
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(800.0, 560.0)
                 .resizable(true)
@@ -317,6 +317,11 @@ pub fn run() {
                 .build()?;
 
             apply_tool_window_style(&main_win);
+            // Use the bundled Dock logo (icons/icon.ico) as the window icon for every window
+            let window_icon = app.default_window_icon().cloned();
+            if let Some(icon) = window_icon.clone() {
+                let _ = main_win.set_icon(icon);
+            }
             enable_touchpad_pinch_events(&main_win);
 
             let quick_win = WebviewWindowBuilder::new(
@@ -324,7 +329,7 @@ pub fn run() {
                 "quick-note",
                 WebviewUrl::App("index.html?mode=quick-note".into()),
             )
-            .title("PARKING Quick Note")
+            .title("Dock Quick Note")
             .inner_size(600.0, 360.0)
             .min_inner_size(400.0, 260.0)
             .resizable(true)
@@ -339,11 +344,14 @@ pub fn run() {
             .build()?;
 
             apply_tool_window_style(&quick_win);
+            if let Some(icon) = window_icon {
+                let _ = quick_win.set_icon(icon);
+            }
 
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building PARKING")
+        .expect("error while building Dock")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(lock) = app_handle

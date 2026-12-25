@@ -2,7 +2,6 @@ import {
   AlertCircle,
   Check,
   FolderOpen,
-  LayoutGrid,
   Loader2,
   Map,
   Moon,
@@ -12,6 +11,7 @@ import {
   FileCode2,
   FileText,
 } from "lucide-react";
+import dockWordmarkUrl from "../assets/dock-wordmark.svg";
 import type { SaveStatus, ThemeMode } from "../store/canvasStore";
 
 export interface TopBarTab {
@@ -58,9 +58,12 @@ export function TopBar({
   return (
     <header className="topbar" data-tauri-drag-region>
       <div className="topbar-left" data-tauri-drag-region>
-        <span className="brand-mark" data-tauri-drag-region>
-          <LayoutGrid size={15} />
-          PARKING
+        <span className="brand-mark" data-tauri-drag-region role="img" aria-label="Dock">
+          <span
+            className="brand-wordmark"
+            data-tauri-drag-region
+            style={{ WebkitMaskImage: `url(${dockWordmarkUrl})`, maskImage: `url(${dockWordmarkUrl})` }}
+          />
         </span>
 
         <div className="topbar-tabs" role="tablist" data-tauri-drag-region>

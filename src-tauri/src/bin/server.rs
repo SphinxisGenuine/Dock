@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = bind_local_listener(port, false).await?;
     let actual_port = listener.local_addr()?.port();
-    println!("PARKING Rust server listening on http://{DEFAULT_HOST}:{actual_port}");
+    println!("Dock Rust server listening on http://{DEFAULT_HOST}:{actual_port}");
     println!("Active workspace: {}", active.folder_path);
 
     let router = build_router(state);

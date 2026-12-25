@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import type { PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from "pdfjs-dist";
 import {
   BookOpen,
   ChevronLeft,
@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import type { PdfReadingState } from "../../shared/canvas";
 import { assetUrl } from "../lib/api";
-import { getPdfJs } from "./pdfWorker";
+import { getLoadedPdfJs, loadPdfJs } from "./pdfWorker";
 
 interface OutlineItem {
   title: string;
@@ -110,6 +110,7 @@ export function PdfReader({
   const [sidebarOpen, setSidebarOpen] = useState(initialState.sidebarOpen);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const outlineLoadedRef = useRef(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 800, height: 600 });
 
@@ -134,21 +135,30 @@ export function PdfReader({
     };
   }, []);
 
-  // Load PDF document via local HTTP Range streaming
+  // Load PDF document via local HTTP Range requests. pdf.js is loaded on demand, and auto-fetch +
+  // streaming are disabled so only the byte ranges for pages actually viewed are downloaded and kept
+  // in worker memory (instead of silently pulling the whole book in the background).
   useEffect(() => {
     let cancelled = false;
+    let loadingTask: ReturnType<Awaited<ReturnType<typeof loadPdfJs>>["getDocument"]> | null = null;
     setError(null);
     setPdf(null);
     setOutline([]);
+    outlineLoadedRef.current = false;
 
-    const pdfjs = getPdfJs();
-    const loadingTask = pdfjs.getDocument({
-      url: assetUrl(assetId),
-      rangeChunkSize: 65536,
-    });
-
-    loadingTask.promise
+    loadPdfJs()
+      .then((pdfjs) => {
+        if (cancelled) return null;
+        loadingTask = pdfjs.getDocument({
+          url: assetUrl(assetId),
+          rangeChunkSize: 65536,
+          disableAutoFetch: true,
+          disableStream: true,
+        });
+        return loadingTask.promise;
+      })
       .then(async (doc) => {
+        if (!doc) return;
         if (cancelled) {
           await doc.destroy();
           return;
@@ -158,40 +168,6 @@ export function PdfReader({
         const clamped = Math.max(1, Math.min(doc.numPages, initialState.lastPage));
         setCurrentPage(clamped);
         setPageInput(String(clamped));
-
-        // Load TOC/outline if present
-        try {
-          const rawOutline = await doc.getOutline();
-          if (rawOutline && !cancelled) {
-            const resolveItems = async (items: typeof rawOutline): Promise<OutlineItem[]> =>
-              Promise.all(
-                items.map(async (item): Promise<OutlineItem> => {
-                  let pageNumber: number | null = null;
-                  try {
-                    let dest = item.dest;
-                    if (typeof dest === "string") {
-                      dest = await doc.getDestination(dest);
-                    }
-                    if (Array.isArray(dest) && dest[0]) {
-                      const idx = await doc.getPageIndex(
-                        dest[0] as Parameters<PDFDocumentProxy["getPageIndex"]>[0]
-                      );
-                      pageNumber = idx + 1;
-                    }
-                  } catch {
-                    pageNumber = null;
-                  }
-                  const children =
-                    item.items && item.items.length > 0 ? await resolveItems(item.items) : [];
-                  return { title: item.title, pageNumber, children };
-                })
-              );
-            const resolved = await resolveItems(rawOutline);
-            if (!cancelled) setOutline(resolved);
-          }
-        } catch {
-          // Non-fatal
-        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -201,15 +177,72 @@ export function PdfReader({
 
     return () => {
       cancelled = true;
-      void loadingTask.destroy();
+      void loadingTask?.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assetId]);
+
+  // Resolve the TOC only once the sidebar is actually opened: resolving every outline destination is
+  // one worker round-trip per entry and would otherwise compete with the first page render.
+  useEffect(() => {
+    if (!pdf || !sidebarOpen || outlineLoadedRef.current) return;
+    outlineLoadedRef.current = true;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const rawOutline = await pdf.getOutline();
+        if (!rawOutline || cancelled) return;
+        const resolveItems = async (items: typeof rawOutline): Promise<OutlineItem[]> =>
+          Promise.all(
+            items.map(async (item): Promise<OutlineItem> => {
+              let pageNumber: number | null = null;
+              try {
+                let dest = item.dest;
+                if (typeof dest === "string") {
+                  dest = await pdf.getDestination(dest);
+                }
+                if (Array.isArray(dest) && dest[0]) {
+                  const idx = await pdf.getPageIndex(
+                    dest[0] as Parameters<PDFDocumentProxy["getPageIndex"]>[0]
+                  );
+                  pageNumber = idx + 1;
+                }
+              } catch {
+                pageNumber = null;
+              }
+              const children =
+                item.items && item.items.length > 0 ? await resolveItems(item.items) : [];
+              return { title: item.title, pageNumber, children };
+            })
+          );
+        const resolved = await resolveItems(rawOutline);
+        if (!cancelled) setOutline(resolved);
+      } catch {
+        // Non-fatal
+        outlineLoadedRef.current = false;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdf, sidebarOpen]);
 
   const spreadPages = useMemo(
     () => (pageCount > 0 ? computeSpread(currentPage, pageCount, viewMode, coverOffset) : []),
     [currentPage, pageCount, viewMode, coverOffset]
   );
+
+  // Warm the next spread in the background (parse + fetch its byte ranges) so page turns are instant
+  useEffect(() => {
+    if (!pdf || spreadPages.length === 0) return;
+    const last = spreadPages[spreadPages.length - 1]!;
+    const timer = setTimeout(() => {
+      for (let p = last + 1; p <= Math.min(pageCount, last + spreadPages.length); p += 1) {
+        void pdf.getPage(p).catch(() => undefined);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [pdf, spreadPages, pageCount]);
 
   const goToPage = useCallback(
     (target: number) => {
@@ -668,6 +701,9 @@ function OutlineList({
   );
 }
 
+/** Max backing-store pixels per page canvas (~48 MB RGBA). Keeps zoomed-in pages from allocating huge bitmaps. */
+const MAX_PAGE_CANVAS_PIXELS = 12_000_000;
+
 function PdfPageCanvas({
   pdf,
   pageNumber,
@@ -689,14 +725,35 @@ function PdfPageCanvas({
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const baseSizeRef = useRef<{ width: number; height: number } | null>(null);
   const renderedOnceRef = useRef(false);
+  // Page proxy + text content are fetched once per page and reused across zoom/resize re-renders
+  const pagePromiseRef = useRef<Promise<PDFPageProxy> | null>(null);
+  const textContentRef = useRef<Awaited<ReturnType<PDFPageProxy["getTextContent"]>> | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+
+  // Release page resources (decoded fonts/images, operator lists) only when the page leaves the view
+  useEffect(() => {
+    pagePromiseRef.current = null;
+    textContentRef.current = null;
+    return () => {
+      const pending = pagePromiseRef.current;
+      pagePromiseRef.current = null;
+      textContentRef.current = null;
+      void pending?.then((page) => page.cleanup()).catch(() => undefined);
+      const canvas = canvasRef.current;
+      if (canvas) {
+        // Free the backing store immediately instead of waiting for GC
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      renderedOnceRef.current = false;
+    };
+  }, [pdf, pageNumber]);
 
   useEffect(() => {
     let cancelled = false;
     let renderTask: RenderTask | null = null;
+    let textLayer: TextLayer | null = null;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    let loadedPage: Awaited<ReturnType<PDFDocumentProxy["getPage"]>> | null = null;
-    const pdfjs = getPdfJs();
 
     const computeCssDimensions = (baseW: number, baseH: number) => {
       const availW = Math.max(120, stageWidth / pagesInSpread - 4);
@@ -731,26 +788,25 @@ function PdfPageCanvas({
     }
 
     const performRender = async () => {
+      let offscreen: HTMLCanvasElement | null = null;
       try {
-        const page = await pdf.getPage(pageNumber);
-        if (cancelled) {
-          page.cleanup();
-          return;
-        }
-        loadedPage = page;
+        if (!pagePromiseRef.current) pagePromiseRef.current = pdf.getPage(pageNumber);
+        const page = await pagePromiseRef.current;
+        if (cancelled) return;
         const base = page.getViewport({ scale: 1 });
         baseSizeRef.current = { width: base.width, height: base.height };
 
         const { scale, cssW, cssH } = computeCssDimensions(base.width, base.height);
         const viewport = page.getViewport({ scale });
 
-        // Oversample 2x-3x (capped safely at 4096px max edge) on an OFFSCREEN canvas
-        // so the visible canvas never clears or flashes white while zooming!
-        const rawScale = Math.min(3, Math.max(window.devicePixelRatio || 1, 2));
-        const maxDim = Math.max(viewport.width, viewport.height);
-        const outputScale = maxDim * rawScale > 4096 ? Math.max(1, 4096 / maxDim) : rawScale;
+        // Render at device pixel ratio (exactly crisp), bounded by a pixel budget so high zoom levels
+        // never allocate multi-hundred-MB bitmaps.
+        const dpr = Math.max(1, window.devicePixelRatio || 1);
+        const pixelBudgetScale = Math.sqrt(MAX_PAGE_CANVAS_PIXELS / Math.max(1, cssW * cssH));
+        const outputScale = Math.max(0.5, Math.min(dpr, pixelBudgetScale));
 
-        const offscreen = document.createElement("canvas");
+        // Render on an OFFSCREEN canvas so the visible one never clears or flashes while zooming
+        offscreen = document.createElement("canvas");
         offscreen.width = Math.floor(cssW * outputScale);
         offscreen.height = Math.floor(cssH * outputScale);
         const octx = offscreen.getContext("2d", { alpha: false });
@@ -763,7 +819,7 @@ function PdfPageCanvas({
         await renderTask.promise;
         if (cancelled) return;
 
-        // Atomic single-frame swap into the visible canvas (zero flash/glitter!)
+        // Atomic single-frame swap into the visible canvas (zero flash)
         const canvas = canvasRef.current;
         if (canvas) {
           canvas.width = offscreen.width;
@@ -780,13 +836,15 @@ function PdfPageCanvas({
 
         // Build selectable text layer offscreen, then swap atomically
         if (!cancelled && textLayerRef.current) {
+          const pdfjs = getLoadedPdfJs();
+          if (!pdfjs) return;
           try {
-            const textContent = await page.getTextContent();
+            if (!textContentRef.current) textContentRef.current = await page.getTextContent();
             if (cancelled || !textLayerRef.current) return;
             const scratch = document.createElement("div");
             scratch.style.setProperty("--scale-factor", String(viewport.scale));
-            const textLayer = new pdfjs.TextLayer({
-              textContentSource: textContent,
+            textLayer = new pdfjs.TextLayer({
+              textContentSource: textContentRef.current,
               container: scratch,
               viewport,
             });
@@ -803,6 +861,12 @@ function PdfPageCanvas({
         }
       } catch {
         // Cancelled render task or disposed page
+      } finally {
+        // Release the offscreen bitmap right away (otherwise two full-page bitmaps live until GC)
+        if (offscreen) {
+          offscreen.width = 0;
+          offscreen.height = 0;
+        }
       }
     };
 
@@ -817,7 +881,7 @@ function PdfPageCanvas({
       cancelled = true;
       if (debounceTimer) clearTimeout(debounceTimer);
       renderTask?.cancel();
-      loadedPage?.cleanup();
+      textLayer?.cancel();
     };
   }, [pdf, pageNumber, zoom, stageWidth, stageHeight, pagesInSpread]);
 

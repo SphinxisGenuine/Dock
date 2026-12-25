@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import "./styles/theme.css";
 import { DEFAULT_PDF_READING_STATE } from "../shared/canvas";
 import { CanvasEngine } from "./canvas/CanvasEngine";
@@ -8,19 +8,25 @@ import { Minimap } from "./canvas/Minimap";
 import { FileCardOverlay } from "./components/FileCardOverlay";
 import { FolderDialog } from "./components/FolderDialog";
 import { LinkCardOverlay } from "./components/LinkCardOverlay";
-import { MarkdownReader } from "./components/MarkdownReader";
 import { NoteCardOverlay } from "./components/NoteCardOverlay";
 import { PdfCardOverlay } from "./components/PdfCardOverlay";
 import { SearchPalette } from "./components/SearchPalette";
 import { TextEditorOverlay } from "./components/TextEditorOverlay";
 import { Toolbar } from "./components/Toolbar";
 import { TopBar } from "./components/TopBar";
-import { FloatingPdfPanel } from "./pdf/FloatingPdfPanel";
-import { PdfReader } from "./pdf/PdfReader";
 import { getConnectorGeometry } from "./lib/geometry";
 import { isSafeExternalUrl } from "./lib/urlParser";
 import { useCanvasStore } from "./store/canvasStore";
 import { useTabsStore } from "./store/tabsStore";
+
+// Readers (and pdf.js behind them) load only when a PDF/Markdown file is actually opened
+const PdfReader = lazy(() => import("./pdf/PdfReader").then((m) => ({ default: m.PdfReader })));
+const MarkdownReader = lazy(() =>
+  import("./components/MarkdownReader").then((m) => ({ default: m.MarkdownReader }))
+);
+const FloatingPdfPanel = lazy(() =>
+  import("./pdf/FloatingPdfPanel").then((m) => ({ default: m.FloatingPdfPanel }))
+);
 
 export function App() {
   const loadState = useCanvasStore((s) => s.loadState);
@@ -203,7 +209,7 @@ export function App() {
         {loadState === "error" && (
           <div className="empty-state">
             <p className="error-text" style={{ fontSize: 14 }}>
-              Could not reach local PARKING server: {loadError}
+              Could not reach local Dock server: {loadError}
             </p>
             <button className="primary-btn" onClick={() => void load()}>
               Retry
@@ -369,6 +375,7 @@ export function App() {
 
             {activePdfTab && (
               <div style={{ position: "absolute", inset: 0, zIndex: 32 }}>
+                <Suspense fallback={<div className="empty-state">Opening reader…</div>}>
                 {activePdfTab.kind === "markdown" ? (
                   <MarkdownReader
                     key={activePdfTab.assetId}
@@ -396,10 +403,12 @@ export function App() {
                     onClose={() => setActiveTab("canvas")}
                   />
                 )}
+                </Suspense>
               </div>
             )}
 
             {floatingPdf && activeTabId === "canvas" && (
+              <Suspense fallback={null}>
               <FloatingPdfPanel
                 floating={floatingPdf}
                 initialState={
@@ -407,6 +416,7 @@ export function App() {
                 }
                 onStateChange={(patch) => updatePdfState(floatingPdf.assetId, patch)}
               />
+              </Suspense>
             )}
           </>
         )}

@@ -1,5 +1,5 @@
 /**
- * Single source of truth for PARKING's canvas schema and API DTOs.
+ * Single source of truth for Dock's canvas schema and API DTOs.
  * Zero runtime dependencies — imported safely by server, frontend, and tests.
  */
 

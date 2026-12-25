@@ -84,7 +84,7 @@ export function FolderDialog({
       const selected = await openDialog({
         directory: true,
         multiple: false,
-        title: "Select PARKING Canvas Folder",
+        title: "Select Dock Canvas Folder",
         defaultPath: pathInput.trim() || activeFolderPath || undefined,
       });
       if (typeof selected === "string" && selected.trim()) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Check,
   Edit3,
@@ -55,6 +55,14 @@ interface MarkdownReaderProps {
   onClose?: () => void;
   dragHandleProps?: React.HTMLAttributes<HTMLDivElement>;
 }
+
+/**
+ * Rendered Markdown body. Memoized on the parsed node list so theme / font-size / edit-toggle changes
+ * never re-diff the whole document tree.
+ */
+const MarkdownBody = memo(function MarkdownBody({ nodes }: { nodes: ReactNode[] }) {
+  return <>{nodes}</>;
+});
 
 export function MarkdownReader({
   assetId,
@@ -122,7 +130,8 @@ export function MarkdownReader({
     }
   };
 
-  const rendered = useMemo(() => renderSafeMarkdown(content), [content]);
+  // Parse only for the read view; skipped entirely while a long file is loading
+  const rendered = useMemo(() => (content.trim() ? renderSafeMarkdown(content) : []), [content]);
   const isDirty = draft !== content;
 
   return (
@@ -322,6 +331,7 @@ export function MarkdownReader({
         )}
         {!loading && !isEditing && (
           <article
+            className="md-reader-article"
             style={{
               maxWidth: 820,
               margin: "0 auto",
@@ -334,8 +344,8 @@ export function MarkdownReader({
               wordBreak: "break-word",
             }}
           >
-            {content.trim() ? (
-              rendered
+            {rendered.length > 0 ? (
+              <MarkdownBody nodes={rendered} />
             ) : (
               <span style={{ color: palette.muted }}>Empty Markdown file. Click Edit to write.</span>
             )}

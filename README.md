@@ -1,4 +1,6 @@
-# PARKING
+<p align="center"><img src="./asset/logo.svg" alt="Dock" width="160" /></p>
+
+# Dock
 
 **A fast, local-first infinite canvas for collecting links, notes, images, sketches, Markdown files, and full PDFs—backed directly by a plain folder on your PC.**
 
@@ -8,9 +10,9 @@
 
 ---
 
-## Why PARKING?
+## Why Dock?
 
-Most whiteboards and note apps lock your thinking inside cloud accounts, proprietary databases, or sluggish web views. **PARKING** is designed as a personal, zero-friction **"parking lot"** for research and ideas that stays completely yours:
+Most whiteboards and note apps lock your thinking inside cloud accounts, proprietary databases, or sluggish web views. **Dock** is designed as a personal, zero-friction **place to dock** your research and ideas that stays completely yours:
 
 - **One Folder = One Infinite Canvas:** Every board lives in a plain folder on your PC (`canvas.json` + `assets/`). No accounts, no cloud sync required, no hidden database—easy to back up, move, or version-control.
 - **Built for Speed at Scale:** Uses a hybrid **HTML5 2D Canvas + virtualized DOM overlay** with an `rbush` R-tree spatial index and cached WebP thumbnail mips so panning and zooming stays smooth even with hundreds of mixed items.
@@ -23,7 +25,7 @@ Most whiteboards and note apps lock your thinking inside cloud accounts, proprie
 
 ## Technical Architecture
 
-PARKING runs as a **native Windows desktop app (Tauri v2 + Rust)** and can also be run as a local browser app.
+Dock runs as a **native Windows desktop app (Tauri v2 + Rust)** and can also be run as a local browser app.
 
 ### Desktop Shell & Rust Backend (`src-tauri/`)
 - **Window & Native Integration:** Tauri v2 renders the React UI in Windows' built-in **Edge WebView2** (no bundled Chromium) and includes native Windows folder browsing (`tauri-plugin-dialog`).
@@ -54,7 +56,7 @@ PARKING runs as a **native Windows desktop app (Tauri v2 + Rust)** and can also 
         └── <pdfId>-cover.webp
 ```
 
-App-level preferences (recent folders and last opened folder) are stored in `~/.parking/config.json` (overridable via `PARKING_CONFIG`). If `assets/.cache/` is deleted, thumbnails are transparently regenerated on demand.
+App-level preferences (recent folders and last opened folder) are stored in `~/.parking/config.json` (overridable via `PARKING_CONFIG`; the `.parking` name is kept so existing setups keep working). If `assets/.cache/` is deleted, thumbnails are transparently regenerated on demand.
 
 ---
 
@@ -87,8 +89,8 @@ Compiles the frontend and Rust release binary and packages Windows installers:
 npm run tauri:build
 ```
 Installers are generated in:
-- `src-tauri\target\release\bundle\nsis\PARKING_0.1.0_x64-setup.exe` *(NSIS installer)*
-- `src-tauri\target\release\bundle\msi\PARKING_0.1.0_x64_en-US.msi` *(MSI installer)*
+- `src-tauri\target\release\bundle\nsis\Dock_0.1.0_x64-setup.exe` *(NSIS installer)*
+- `src-tauri\target\release\bundle\msi\Dock_0.1.0_x64_en-US.msi` *(MSI installer)*
 
 ### 4. Standalone Server / Browser Mode (Optional)
 ```powershell

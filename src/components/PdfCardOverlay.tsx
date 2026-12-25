@@ -55,6 +55,7 @@ export const PdfCardOverlay = memo(function PdfCardOverlay({
       >
         {!coverBroken ? (
           <img
+            decoding="async"
             src={thumbUrl(element.assetId, "cover")}
             alt=""
             draggable={false}
