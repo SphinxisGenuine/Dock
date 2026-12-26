@@ -1,4 +1,4 @@
-<p align="center"><img src="./asset/logo.svg" alt="Dock" width="160" /></p>
+<p align="center"><img src="./asset/logo-banner.svg" alt="Dock" width="360" /></p>
 
 # Dock
 
@@ -7,6 +7,23 @@
 - Spec: [SPEC.md](./SPEC.md)
 - Implementation Plan: [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)
 - Agent Ledger: [state.md](./state.md)
+
+---
+
+## The Story Behind Dock
+
+I kept running into the same problem: the things I want to keep — a text snippet, a video, a website, a blog post, a playlist, a PDF, a README — end up scattered across a dozen tabs and apps. I wanted **one place** for all of it.
+
+I also love the infinite canvas feel of Excalidraw, so Dock became a **board that scrolls forever**: a place to dock things, and also a whiteboard and scratch pad for sketching architecture designs. I wanted to read my books in the same place, so it has a **built-in, optimized PDF reader** and renders **Markdown files** too.
+
+It started as a website. But nobody keeps a website open for an app like this, so I made it a real desktop app:
+
+- **Zero bloat.** The backend was rewritten in **Rust** for speed and wrapped as a native **Windows app** (Tauri, using the system WebView instead of a bundled browser).
+- **Always one shortcut away.** Like Raycast, Dock runs quietly in the background. Press the global shortcut, paste, and it lands on your canvas.
+- **Quick notepad.** A small notepad pops up on demand. Type or paste into it and it's saved to the canvas.
+- **No vendor lock-in.** Every canvas is just a **folder** on disk, so you can move, back up, or version it however you like.
+
+I built Dock in **three days**: thinking through the problem and the solution, shaping the user experience, fixing UI/UX bugs and the overall feel, optimizing performance, and designing the brand and logo. I had a lot of fun building it.
 
 ---
 
