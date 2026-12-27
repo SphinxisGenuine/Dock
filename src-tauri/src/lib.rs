@@ -55,6 +55,82 @@ fn apply_tool_window_style(win: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "windows"))]
 fn apply_tool_window_style(_win: &tauri::WebviewWindow) {}
 
+/// True when the foreground window belongs to Dock itself: the main window, the quick note,
+/// or a native dialog owned by one of them (e.g. the folder picker).
+#[cfg(target_os = "windows")]
+fn foreground_is_ours(app: &tauri::AppHandle) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOTOWNER};
+    let ours: Vec<_> = ["main", "quick-note"]
+        .iter()
+        .filter_map(|l| app.get_webview_window(l))
+        .filter_map(|w| w.hwnd().ok())
+        .collect();
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let root = GetAncestor(fg, GA_ROOTOWNER);
+        ours.iter().any(|h| *h == fg || *h == root)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn foreground_is_ours(app: &tauri::AppHandle) -> bool {
+    ["main", "quick-note"]
+        .iter()
+        .filter_map(|l| app.get_webview_window(l))
+        .any(|w| w.is_focused().unwrap_or(false))
+}
+
+/// The main window is a tool window (not in Alt+Tab), so when the user switches away it would
+/// linger behind other apps. Hide it instead, so it only comes back via Alt+Q.
+fn hide_main_after_blur(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        // Let focus settle: a native dialog or the quick note may be what took it.
+        std::thread::sleep(Duration::from_millis(150));
+        let Some(win) = app.get_webview_window("main") else { return };
+        if !win.is_visible().unwrap_or(false) || foreground_is_ours(&app) {
+            return;
+        }
+        let _ = win.emit("parking://flush-save", ());
+        hide_window_cleanly(&win);
+    });
+}
+
+/// Backup for `hide_main_after_blur`: some ways of switching apps (three-finger touchpad swipe,
+/// Task View, clicking the taskbar) don't always deliver a focus-lost event to the window. Watch
+/// the foreground window instead, and once Dock has been in front and something else takes over,
+/// hide the main window.
+fn watch_main_foreground(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut was_in_front = false;
+        let mut away_ticks = 0u8;
+        loop {
+            std::thread::sleep(Duration::from_millis(200));
+            let Some(win) = app.get_webview_window("main") else { continue };
+            if !win.is_visible().unwrap_or(false) {
+                was_in_front = false;
+                away_ticks = 0;
+                continue;
+            }
+            if foreground_is_ours(&app) {
+                was_in_front = true;
+                away_ticks = 0;
+            } else if was_in_front {
+                // Two ticks in a row (~400 ms) so a brief flicker mid-gesture doesn't hide it.
+                away_ticks += 1;
+                if away_ticks >= 2 {
+                    was_in_front = false;
+                    away_ticks = 0;
+                    let _ = win.emit("parking://flush-save", ());
+                    hide_window_cleanly(&win);
+                }
+            }
+        }
+    });
+}
+
 /// wry ties WebView2's `IsPinchZoomEnabled` to `zoom_hotkeys_enabled` (default false). With pinch
 /// disabled, WebView2 swallows precision-touchpad pinch gestures and the page never receives the
 /// synthetic `ctrl+wheel` events the canvas uses to zoom. Re-enable pinch only (browser zoom
@@ -234,6 +310,9 @@ pub fn run() {
                 }
             }
             WindowEvent::Focused(false) => {
+                if window.label() == "main" {
+                    hide_main_after_blur(window.app_handle().clone());
+                }
                 if window.label() == "quick-note" && !should_ignore_quick_note_blur() {
                     let _ = window.emit("parking://quick-note-blur", ());
                     let _ = window.set_skip_taskbar(true);
@@ -323,6 +402,8 @@ pub fn run() {
                 let _ = main_win.set_icon(icon);
             }
             enable_touchpad_pinch_events(&main_win);
+
+            watch_main_foreground(app.handle().clone());
 
             let quick_win = WebviewWindowBuilder::new(
                 app,
