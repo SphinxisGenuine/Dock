@@ -1,6 +1,6 @@
 [package]
 name = "parking"
-version = "0.1.0"
+version = "1.0.0"
 description = "A local-first infinite canvas for collecting links, notes, images, sketches, and PDFs"
 authors = ["Dock"]
 edition = "2021"
@@ -46,7 +46,7 @@ tokio-util = { version = "0.7", features = ["io"] }
 
 [target."cfg(windows)".dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1139,8 +1139,61 @@ function OutlineList({
   );
 }
 
-/** Max backing-store pixels per page canvas (~48 MB RGBA). Keeps zoomed-in pages from allocating huge bitmaps. */
-const MAX_PAGE_CANVAS_PIXELS = 12_000_000;
+/**
+ * Memory budget per page. The whole page is drawn once into a base bitmap of at most
+ * BASE_PAGE_PIXELS (~16 MB RGBA). When zoomed in so far that the base would be blurry, a second
+ * "detail" bitmap is drawn at full device resolution for just the part of the page on screen
+ * (plus a small margin), and redrawn as you scroll. Two zoomed pages stay well under ~60 MB.
+ */
+const BASE_PAGE_PIXELS = 4_000_000;
+/** Screen pixels drawn beyond the visible edge of the detail tile, so small scrolls stay sharp. */
+const DETAIL_MARGIN_PX = 160;
+const DETAIL_DEBOUNCE_MS = 120;
+
+function findScrollParent(el: HTMLElement | null): HTMLElement | null {
+  for (let cur = el?.parentElement ?? null; cur; cur = cur.parentElement) {
+    const style = getComputedStyle(cur);
+    if (/(auto|scroll)/.test(style.overflowY + style.overflowX)) return cur;
+  }
+  return null;
+}
+
+/** Draw a page (or the region of it at `offset`, sized `w`×`h` CSS px) into a fresh canvas. */
+async function renderPageRegion(
+  page: PDFPageProxy,
+  viewport: ReturnType<PDFPageProxy["getViewport"]>,
+  outputScale: number,
+  region: { x: number; y: number; w: number; h: number },
+  onTask: (task: RenderTask) => void
+): Promise<HTMLCanvasElement | null> {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.floor(region.w * outputScale));
+  canvas.height = Math.max(1, Math.floor(region.h * outputScale));
+  const ctx = canvas.getContext("2d", { alpha: false });
+  if (!ctx) return null;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const transform = [outputScale, 0, 0, outputScale, -region.x * outputScale, -region.y * outputScale];
+  const task = page.render({ canvasContext: ctx, viewport, transform });
+  onTask(task);
+  try {
+    await task.promise;
+    return canvas;
+  } catch (err) {
+    canvas.width = 0;
+    canvas.height = 0;
+    throw err;
+  }
+}
+
+/** Copy a finished bitmap into a visible canvas in one frame, then free the source. */
+function swapInto(target: HTMLCanvasElement, source: HTMLCanvasElement): void {
+  target.width = source.width;
+  target.height = source.height;
+  target.getContext("2d", { alpha: false })?.drawImage(source, 0, 0);
+  source.width = 0;
+  source.height = 0;
+}
 
 const PdfPageCanvas = memo(function PdfPageCanvas({
   pdf,
@@ -1168,6 +1221,10 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   onRegister: (page: number, el: HTMLElement | null) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const detailRef = useRef<HTMLCanvasElement | null>(null);
+  const wrapperElRef = useRef<HTMLDivElement | null>(null);
+  /** Page + CSS scale of the current base render, for drawing detail tiles on scroll. */
+  const detailSourceRef = useRef<{ page: PDFPageProxy; scale: number; cssW: number; cssH: number } | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const baseSizeRef = useRef<{ width: number; height: number } | null>(null);
   const renderedOnceRef = useRef(false);
@@ -1185,12 +1242,14 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       pagePromiseRef.current = null;
       textContentRef.current = null;
       void pending?.then((page) => page.cleanup()).catch(() => undefined);
-      const canvas = canvasRef.current;
-      if (canvas) {
-        // Free the backing store immediately instead of waiting for GC
-        canvas.width = 0;
-        canvas.height = 0;
+      // Free the backing stores immediately instead of waiting for GC
+      for (const canvas of [canvasRef.current, detailRef.current]) {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       }
+      detailSourceRef.current = null;
       renderedOnceRef.current = false;
     };
   }, [pdf, pageNumber]);
@@ -1220,6 +1279,10 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       };
     };
 
+    // The detail tile was drawn for the old zoom: hide it until the next one is ready
+    detailSourceRef.current = null;
+    if (detailRef.current) detailRef.current.style.display = "none";
+
     // Instant flicker-free CSS preview resize while crisp vector re-render prepares offscreen
     if (baseSizeRef.current && renderedOnceRef.current) {
       const { cssW, cssH } = computeCssDimensions(
@@ -1233,8 +1296,74 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       }
     }
 
+    // Detail tile: the on-screen part of a zoomed-in page at full device resolution
+    let detailTask: RenderTask | null = null;
+    let detailTimer: ReturnType<typeof setTimeout> | null = null;
+    let detailSeq = 0;
+    const scroller = findScrollParent(wrapperElRef.current);
+
+    const renderDetail = async () => {
+      const src = detailSourceRef.current;
+      const wrapper = wrapperElRef.current;
+      const tile = detailRef.current;
+      if (cancelled || !src || !wrapper || !tile) return;
+      const pageRect = wrapper.getBoundingClientRect();
+      const view = scroller
+        ? scroller.getBoundingClientRect()
+        : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+      // Visible part of the page, in page CSS px, widened by a margin and clamped to the page
+      const left = Math.max(0, Math.floor(view.left - pageRect.left - DETAIL_MARGIN_PX));
+      const top = Math.max(0, Math.floor(view.top - pageRect.top - DETAIL_MARGIN_PX));
+      const right = Math.min(src.cssW, Math.ceil(view.right - pageRect.left + DETAIL_MARGIN_PX));
+      const bottom = Math.min(src.cssH, Math.ceil(view.bottom - pageRect.top + DETAIL_MARGIN_PX));
+      if (right <= left || bottom <= top) {
+        // Page scrolled out of view: free the tile
+        tile.width = 0;
+        tile.height = 0;
+        tile.style.display = "none";
+        return;
+      }
+      const seq = ++detailSeq;
+      detailTask?.cancel();
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const region = { x: left, y: top, w: right - left, h: bottom - top };
+      try {
+        const viewport = src.page.getViewport({ scale: src.scale });
+        const drawn = await renderPageRegion(src.page, viewport, dpr, region, (t) => {
+          detailTask = t;
+        });
+        if (!drawn) return;
+        if (cancelled || seq !== detailSeq || detailSourceRef.current !== src) {
+          drawn.width = 0;
+          drawn.height = 0;
+          return;
+        }
+        swapInto(tile, drawn);
+        tile.style.left = `${region.x}px`;
+        tile.style.top = `${region.y}px`;
+        tile.style.width = `${region.w}px`;
+        tile.style.height = `${region.h}px`;
+        tile.style.display = "block";
+      } catch {
+        // Superseded by a newer tile
+      }
+    };
+
+    function requestDetail() {
+      if (detailTimer) clearTimeout(detailTimer);
+      detailTimer = setTimeout(() => {
+        detailTimer = null;
+        void renderDetail();
+      }, DETAIL_DEBOUNCE_MS);
+    }
+
+    const onViewportChange = () => {
+      if (detailSourceRef.current) requestDetail();
+    };
+    (scroller ?? window).addEventListener("scroll", onViewportChange, { passive: true });
+    window.addEventListener("resize", onViewportChange);
+
     const performRender = async () => {
-      let offscreen: HTMLCanvasElement | null = null;
       try {
         if (!pagePromiseRef.current) pagePromiseRef.current = pdf.getPage(pageNumber);
         const page = await pagePromiseRef.current;
@@ -1245,39 +1374,40 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         const { scale, cssW, cssH } = computeCssDimensions(base.width, base.height);
         const viewport = page.getViewport({ scale });
 
-        // Render at device pixel ratio (exactly crisp), bounded by a pixel budget so high zoom levels
-        // never allocate multi-hundred-MB bitmaps.
+        // Base bitmap: device-pixel crisp when it fits the budget, otherwise capped (detail tiles
+        // then restore full sharpness for the visible part)
         const dpr = Math.max(1, window.devicePixelRatio || 1);
-        const pixelBudgetScale = Math.sqrt(MAX_PAGE_CANVAS_PIXELS / Math.max(1, cssW * cssH));
-        const outputScale = Math.max(0.5, Math.min(dpr, pixelBudgetScale));
+        const budgetScale = Math.sqrt(BASE_PAGE_PIXELS / Math.max(1, cssW * cssH));
+        const outputScale = Math.max(0.5, Math.min(dpr, budgetScale));
 
-        // Render on an OFFSCREEN canvas so the visible one never clears or flashes while zooming
-        offscreen = document.createElement("canvas");
-        offscreen.width = Math.floor(cssW * outputScale);
-        offscreen.height = Math.floor(cssH * outputScale);
-        const octx = offscreen.getContext("2d", { alpha: false });
-        if (!octx) return;
-        octx.fillStyle = "#ffffff";
-        octx.fillRect(0, 0, offscreen.width, offscreen.height);
+        // Drawn offscreen and swapped in one frame, so the visible page never flashes white
+        const drawn = await renderPageRegion(page, viewport, outputScale, { x: 0, y: 0, w: cssW, h: cssH }, (t) => {
+          renderTask = t;
+        });
+        if (!drawn) return;
+        if (cancelled) {
+          drawn.width = 0;
+          drawn.height = 0;
+          return;
+        }
 
-        const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
-        renderTask = page.render({ canvasContext: octx, viewport, transform });
-        await renderTask.promise;
-        if (cancelled) return;
-
-        // Atomic single-frame swap into the visible canvas (zero flash)
         const canvas = canvasRef.current;
         if (canvas) {
-          canvas.width = offscreen.width;
-          canvas.height = offscreen.height;
+          swapInto(canvas, drawn);
           canvas.style.width = `${cssW}px`;
           canvas.style.height = `${cssH}px`;
-          const ctx = canvas.getContext("2d", { alpha: false });
-          if (ctx) {
-            ctx.drawImage(offscreen, 0, 0);
-          }
           renderedOnceRef.current = true;
           setSize({ width: cssW, height: cssH });
+        }
+
+        if (outputScale < dpr * 0.98) {
+          detailSourceRef.current = { page, scale, cssW, cssH };
+          requestDetail();
+        } else if (detailRef.current) {
+          // Whole page is already sharp: drop the detail tile's memory
+          detailRef.current.width = 0;
+          detailRef.current.height = 0;
+          detailRef.current.style.display = "none";
         }
 
         // Build selectable text layer offscreen, then swap atomically
@@ -1307,12 +1437,6 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         }
       } catch {
         // Cancelled render task or disposed page
-      } finally {
-        // Release the offscreen bitmap right away (otherwise two full-page bitmaps live until GC)
-        if (offscreen) {
-          offscreen.width = 0;
-          offscreen.height = 0;
-        }
       }
     };
 
@@ -1326,13 +1450,20 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     return () => {
       cancelled = true;
       if (debounceTimer) clearTimeout(debounceTimer);
+      if (detailTimer) clearTimeout(detailTimer);
+      (scroller ?? window).removeEventListener("scroll", onViewportChange);
+      window.removeEventListener("resize", onViewportChange);
       renderTask?.cancel();
+      detailTask?.cancel();
       textLayer?.cancel();
     };
   }, [pdf, pageNumber, zoom, stageWidth, stageHeight, pagesInSpread]);
 
   const wrapperRef = useCallback(
-    (el: HTMLDivElement | null) => onRegister(pageNumber, el),
+    (el: HTMLDivElement | null) => {
+      wrapperElRef.current = el;
+      onRegister(pageNumber, el);
+    },
     [onRegister, pageNumber]
   );
 
@@ -1352,6 +1483,16 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         ref={canvasRef}
         style={{
           display: "block",
+          filter: pageFilter,
+        }}
+      />
+      <canvas
+        ref={detailRef}
+        aria-hidden
+        style={{
+          position: "absolute",
+          display: "none",
+          pointerEvents: "none",
           filter: pageFilter,
         }}
       />

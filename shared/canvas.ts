@@ -108,6 +108,8 @@ export interface TextElement extends BaseElement {
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
+  /** Set when the user dragged a side handle: lines wrap at `width`. Otherwise the box fits the text. */
+  fixedWidth?: boolean;
 }
 
 export interface NoteElement extends BaseElement {
@@ -313,11 +315,6 @@ export interface QuickNoteDraft {
   title: string;
   content: string;
   updatedAt: string;
-}
-
-export interface CommitQuickNoteRequest {
-  title: string;
-  content: string;
 }
 
 export interface CommitQuickNoteResponse {

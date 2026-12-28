@@ -1,28 +1,17 @@
 import { useEffect, useRef } from "react";
 import type { TextElement } from "../../shared/canvas";
+import { TEXT_LINE_HEIGHT, TEXT_PAD, fitTextBox, textFontFamily } from "../canvas/textLayout";
 import { useCanvasStore } from "../store/canvasStore";
 
 interface TextEditorOverlayProps {
   element: TextElement;
 }
 
-export function measureTextBox(
-  text: string,
-  fontSize: number,
-  bold?: boolean
-): { width: number; height: number } {
-  const lines = text.split("\n");
-  const longest = lines.reduce((max, l) => Math.max(max, l.length), 1);
-  const charFactor = bold ? 0.66 : 0.6;
-  return {
-    width: Math.max(120, Math.round(longest * fontSize * charFactor + 28)),
-    height: Math.max(
-      Math.round(fontSize * 1.55),
-      Math.round(lines.length * fontSize * 1.38 + 10)
-    ),
-  };
-}
-
+/**
+ * In-place editor for a text element. It sits exactly where the canvas draws the text (same
+ * box, padding, font and line height), so starting to edit never moves the text, and the box
+ * keeps the size mode the user gave it: auto-width grows sideways, a fixed width wraps.
+ */
 export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
   const applyOps = useCanvasStore((s) => s.applyOps);
@@ -35,15 +24,16 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
   useEffect(() => {
     const ta = ref.current;
     if (!ta) return;
-    ta.focus();
+    ta.focus({ preventScroll: true });
     ta.setSelectionRange(ta.value.length, ta.value.length);
   }, [element.id]);
 
-  const measureAndPatch = (text: string) => {
-    const { width, height } = measureTextBox(text, element.fontSize, element.bold);
+  const patchText = (patch: Partial<TextElement>) => {
+    const cur = elementRef.current;
+    const next = { ...cur, ...patch };
     applyOps(
-      { type: "patch", id: element.id, patch: { text, width, height } },
-      { coalesceKey: `text-edit-${element.id}` }
+      { type: "patch", id: cur.id, patch: { ...patch, ...fitTextBox(next) } },
+      { coalesceKey: `text-edit-${cur.id}` }
     );
   };
 
@@ -72,25 +62,24 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [element.id]);
 
-  const fontFamily =
-    element.fontFamily === "hand"
-      ? "var(--font-hand)"
-      : element.fontFamily === "serif"
-        ? 'Georgia, "Times New Roman", serif'
-        : element.fontFamily === "mono"
-          ? "var(--font-mono)"
-          : "var(--font-sans)";
+  const toggle = (key: "bold" | "italic" | "underline") => {
+    const next = !elementRef.current[key];
+    setStyle({ [key]: next });
+    patchText({ [key]: next });
+  };
 
   return (
     <textarea
       ref={ref}
       value={element.text}
-      onChange={(e) => measureAndPatch(e.target.value)}
+      spellCheck={false}
+      wrap={element.fixedWidth ? "soft" : "off"}
+      onChange={(e) => patchText({ text: e.target.value })}
       onBlur={(e) => {
         // Keep editor alive when clicking toolbar formatting controls (B/I/U/font/size)
         const next = e.relatedTarget as HTMLElement | null;
         if (next && next.closest(".toolbar-wrap")) {
-          requestAnimationFrame(() => ref.current?.focus());
+          requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
           return;
         }
         commit();
@@ -105,46 +94,45 @@ export function TextEditorOverlay({ element }: TextEditorOverlayProps) {
         }
         if (e.ctrlKey || e.metaKey) {
           const k = e.key.toLowerCase();
-          if (k === "b") {
+          if (k === "b" || k === "i" || k === "u") {
             e.preventDefault();
-            const next = !element.bold;
-            const sized = measureTextBox(element.text, element.fontSize, next);
-            setStyle({ bold: next });
-            applyOps({ type: "patch", id: element.id, patch: { bold: next, ...sized } });
-          } else if (k === "i") {
-            e.preventDefault();
-            const next = !element.italic;
-            setStyle({ italic: next });
-            applyOps({ type: "patch", id: element.id, patch: { italic: next } });
-          } else if (k === "u") {
-            e.preventDefault();
-            const next = !element.underline;
-            setStyle({ underline: next });
-            applyOps({ type: "patch", id: element.id, patch: { underline: next } });
+            toggle(k === "b" ? "bold" : k === "i" ? "italic" : "underline");
           }
         }
+      }}
+      onScroll={(e) => {
+        // The box always fits the text; never let the textarea scroll its content out of place
+        e.currentTarget.scrollTop = 0;
+        e.currentTarget.scrollLeft = 0;
       }}
       style={{
         position: "absolute",
         left: element.x,
         top: element.y,
-        width: Math.max(140, element.width),
-        height: Math.max(Math.round(element.fontSize * 1.55), element.height),
-        padding: 2,
+        width: element.width,
+        height: element.height,
+        boxSizing: "border-box",
+        padding: TEXT_PAD,
         margin: 0,
-        border: "1.5px solid var(--accent)",
-        borderRadius: 4,
+        border: "none",
+        // Outline drawn outside the box so it never shifts the text
+        boxShadow: "0 0 0 1.5px var(--accent)",
+        borderRadius: 2,
         outline: "none",
         resize: "none",
         overflow: "hidden",
+        whiteSpace: element.fixedWidth ? "pre-wrap" : "pre",
+        overflowWrap: element.fixedWidth ? "break-word" : "normal",
         background: "transparent",
         color: element.color,
+        caretColor: element.color,
+        opacity: element.opacity,
         fontSize: element.fontSize,
-        fontFamily,
+        fontFamily: textFontFamily(element.fontFamily),
         fontWeight: element.bold ? 700 : 400,
         fontStyle: element.italic ? "italic" : "normal",
         textDecoration: element.underline ? "underline" : "none",
-        lineHeight: 1.38,
+        lineHeight: TEXT_LINE_HEIGHT,
         textAlign: element.align,
         pointerEvents: "auto",
       }}

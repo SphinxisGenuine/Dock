@@ -166,10 +166,77 @@ async function atomicWriteJson(targetPath: string, data: unknown): Promise<void>
   await handle.close();
 
   try {
-    await fs.rename(tmpPath, targetPath);
+    await renameWithRetry(tmpPath, targetPath);
   } catch (err) {
     await fs.unlink(tmpPath).catch(() => undefined);
     throw err;
+  }
+}
+
+/** Windows refuses a rename onto a file an indexer/antivirus briefly holds open; retry a few times. */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (attempt >= 6 || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw err;
+      await new Promise((r) => setTimeout(r, 40 * (attempt + 1)));
+    }
+  }
+}
+
+export function canvasBackupPath(canvasPath: string): string {
+  return `${canvasPath}.bak`;
+}
+
+async function readCanvasFile(filePath: string): Promise<CanvasDocument> {
+  const raw = await fs.readFile(filePath, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new WorkspaceError("canvas.json contains invalid JSON", 400, "INVALID_CANVAS_FILE");
+  }
+  if (!isValidCanvasDocument(parsed)) {
+    throw new WorkspaceError("canvas.json does not match schemaVersion 1", 400, "INVALID_CANVAS_FILE");
+  }
+  return parsed;
+}
+
+/**
+ * Read canvas.json; if it is damaged, set it aside and restore the last good copy
+ * (canvas.json.bak, written before every save) so a bad write never costs the board.
+ */
+async function readCanvasWithRecovery(canvasPath: string): Promise<CanvasDocument> {
+  try {
+    return await readCanvasFile(canvasPath);
+  } catch (err) {
+    if (!(err instanceof WorkspaceError) || err.code !== "INVALID_CANVAS_FILE") throw err;
+    let good: CanvasDocument;
+    try {
+      good = await readCanvasFile(canvasBackupPath(canvasPath));
+    } catch {
+      throw err;
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    await fs.copyFile(canvasPath, `${canvasPath}.corrupt-${stamp}`).catch(() => undefined);
+    await atomicWriteJson(canvasPath, good);
+    console.warn(`Recovered ${canvasPath} from its backup`);
+    return good;
+  }
+}
+
+/** Keep the current canvas.json as canvas.json.bak before it is replaced. */
+async function backupCanvas(canvasPath: string): Promise<void> {
+  const bak = canvasBackupPath(canvasPath);
+  const tmp = `${bak}.tmp`;
+  try {
+    await fs.copyFile(canvasPath, tmp);
+    await renameWithRetry(tmp, bak);
+  } catch {
+    await fs.unlink(tmp).catch(() => undefined);
   }
 }
 
@@ -254,26 +321,18 @@ export class WorkspaceManager {
     await fs.mkdir(ws.assetsDir, { recursive: true });
     await fs.mkdir(ws.cacheDir, { recursive: true });
 
+    let exists = true;
     try {
-      const existing = await fs.readFile(ws.canvasPath, "utf8");
-      const parsed: unknown = JSON.parse(existing);
-      if (!isValidCanvasDocument(parsed)) {
-        throw new WorkspaceError(
-          "Existing canvas.json is invalid or unsupported schema version",
-          400,
-          "INVALID_CANVAS_FILE"
-        );
-      }
-    } catch (err) {
-      if (err instanceof WorkspaceError) throw err;
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === "ENOENT") {
-        await atomicWriteJson(ws.canvasPath, createEmptyCanvas(ws.label));
-      } else if (err instanceof SyntaxError) {
-        throw new WorkspaceError("Existing canvas.json contains invalid JSON", 400, "INVALID_CANVAS_FILE");
-      } else {
-        throw err;
-      }
+      await fs.access(ws.canvasPath);
+    } catch {
+      exists = false;
+    }
+    if (exists) {
+      await this.enqueueWrite(ws.canvasPath, () => readCanvasWithRecovery(ws.canvasPath));
+    } else {
+      // A lost canvas.json with a surviving backup is restored, not replaced by an empty board
+      const restored = await readCanvasFile(canvasBackupPath(ws.canvasPath)).catch(() => null);
+      await atomicWriteJson(ws.canvasPath, restored ?? createEmptyCanvas(ws.label));
     }
 
     return ws;
@@ -335,16 +394,7 @@ export class WorkspaceManager {
 
   async loadCanvas(): Promise<CanvasResponse> {
     const ws = this.getActiveWorkspace();
-    const raw = await fs.readFile(ws.canvasPath, "utf8");
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new WorkspaceError("canvas.json contains invalid JSON", 400, "INVALID_CANVAS_FILE");
-    }
-    if (!isValidCanvasDocument(parsed)) {
-      throw new WorkspaceError("canvas.json does not match schemaVersion 1", 400, "INVALID_CANVAS_FILE");
-    }
+    const parsed = await this.enqueueWrite(ws.canvasPath, () => readCanvasWithRecovery(ws.canvasPath));
     return {
       folderPath: ws.folderPath,
       label: ws.label,
@@ -352,17 +402,30 @@ export class WorkspaceManager {
     };
   }
 
-  async saveCanvas(document: unknown): Promise<SaveCanvasResponse> {
+  /**
+   * Save the board. `expectedFolder` is the folder the client loaded the board from: if the
+   * active folder changed since, the save is refused so one board never overwrites another.
+   */
+  async saveCanvas(document: unknown, expectedFolder?: string): Promise<SaveCanvasResponse> {
     if (!isValidCanvasDocument(document)) {
       throw new WorkspaceError("Invalid canvas document payload", 400, "INVALID_CANVAS_PAYLOAD");
     }
     const ws = this.getActiveWorkspace();
+    if (
+      expectedFolder !== undefined &&
+      path.resolve(expectedFolder).toLowerCase() !== ws.folderPath.toLowerCase()
+    ) {
+      throw new WorkspaceError("This board belongs to a folder that is no longer open", 409, "FOLDER_MISMATCH");
+    }
     const updatedAt = new Date().toISOString();
     const stamped = dedupeZOrder({
       ...document,
       updatedAt,
     });
-    await this.enqueueWrite(ws.canvasPath, () => atomicWriteJson(ws.canvasPath, stamped));
+    await this.enqueueWrite(ws.canvasPath, async () => {
+      await backupCanvas(ws.canvasPath);
+      await atomicWriteJson(ws.canvasPath, stamped);
+    });
     return {
       ok: true,
       label: ws.label,
@@ -379,4 +442,5 @@ export const getActiveWorkspace = () => defaultManager.getActiveWorkspace();
 export const openFolder = (folderPath: string) => defaultManager.openFolder(folderPath);
 export const listRecentFolders = () => defaultManager.listRecentFolders();
 export const loadCanvas = () => defaultManager.loadCanvas();
-export const saveCanvas = (doc: unknown) => defaultManager.saveCanvas(doc);
+export const saveCanvas = (doc: unknown, expectedFolder?: string) =>
+  defaultManager.saveCanvas(doc, expectedFolder);

@@ -203,6 +203,7 @@ async fn get_canvas_handler(
 
 async fn put_canvas_handler(
     State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<impl IntoResponse, WorkspaceError> {
@@ -217,7 +218,8 @@ async fn put_canvas_handler(
     })?;
     let payload: Value = serde_json::from_slice(&bytes)
         .map_err(|_| WorkspaceError::bad_request("INVALID_JSON", "Invalid JSON body"))?;
-    let res = state.workspace.save_canvas(payload).await?;
+    let expected_folder = query.get("folder").map(String::as_str);
+    let res = state.workspace.save_canvas_for(payload, expected_folder).await?;
     Ok(Json(res))
 }
 

@@ -20,7 +20,7 @@ import { Toolbar } from "./components/Toolbar";
 import { TopBar } from "./components/TopBar";
 import { getConnectorGeometry } from "./lib/geometry";
 import { isSafeExternalUrl } from "./lib/urlParser";
-import { useCanvasStore } from "./store/canvasStore";
+import { hasUnsavedChanges, useCanvasStore } from "./store/canvasStore";
 import { useTabsStore } from "./store/tabsStore";
 
 // Readers (and pdf.js behind them) load only when a PDF/Markdown file is actually opened
@@ -114,7 +114,10 @@ export function App() {
         if (k === "q" && e.shiftKey) {
           e.preventDefault();
           void (async () => {
-            await flushSave();
+            const saved = await flushSave();
+            if (!saved && !window.confirm("Some changes could not be saved to disk yet. Quit anyway and lose them?")) {
+              return;
+            }
             const { invoke } = await import("@tauri-apps/api/core");
             await invoke("quit_app");
           })();
@@ -134,10 +137,9 @@ export function App() {
     void (async () => {
       const { listen } = await import("@tauri-apps/api/event");
       if (disposed) return;
+      // Quick Note wrote a new card straight to disk: merge it in, never reload over local edits
       unlistenCanvas = await listen("parking://canvas-updated", () => {
-        if (useCanvasStore.getState().saveStatus !== "saving") {
-          void load();
-        }
+        void useCanvasStore.getState().mergeRemoteChanges();
       });
       unlistenHide = await listen("parking://flush-save", () => {
         void flushSave();
@@ -170,7 +172,10 @@ export function App() {
   }, [engine, openPdf]);
 
   useEffect(() => {
-    const onBeforeUnload = () => void flushSave();
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      void flushSave();
+      if (hasUnsavedChanges()) e.preventDefault();
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") void flushSave();
     };
@@ -184,6 +189,7 @@ export function App() {
 
   const handleSwitchFolder = async (nextPath: string) => {
     await switchFolder(nextPath);
+    setSearchOpen(false);
     engine.clearCaches();
     resetTabs();
   };

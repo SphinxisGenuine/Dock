@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import type { FrameColor, FrameElement, TextElement } from "../../shared/canvas";
 import { FRAME_COLORS, FRAME_COLOR_ORDER } from "../canvas/frames";
-import { measureTextBox } from "./TextEditorOverlay";
+import { fitTextBox } from "../canvas/textLayout";
 import { useCanvasStore, type ToolId } from "../store/canvasStore";
 
 const TOOLS: Array<{ id: ToolId; label: string; key: string; icon: typeof Square }> = [
@@ -146,9 +146,7 @@ export function Toolbar({ onZoomToFrame, onExportFrame }: ToolbarProps = {}) {
           if ("italic" in patch) textPatch.italic = patch.italic as boolean;
           if ("underline" in patch) textPatch.underline = patch.underline as boolean;
           if (Object.keys(textPatch).length > 0) {
-            const nextSize = textPatch.fontSize ?? el.fontSize;
-            const nextBold = textPatch.bold ?? el.bold;
-            const sized = measureTextBox(el.text || "Text", nextSize, nextBold);
+            const sized = fitTextBox({ ...el, ...textPatch });
             return { type: "patch" as const, id, patch: { ...textPatch, ...sized } };
           }
         }

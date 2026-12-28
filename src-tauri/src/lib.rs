@@ -83,6 +83,19 @@ fn foreground_is_ours(app: &tauri::AppHandle) -> bool {
         .any(|w| w.is_focused().unwrap_or(false))
 }
 
+/// True while the left mouse button is held: the user may be dragging something from another
+/// app onto Dock (summoned with Alt+Q mid-drag), so the window must not hide under them.
+#[cfg(target_os = "windows")]
+fn mouse_button_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn mouse_button_held() -> bool {
+    false
+}
+
 /// The main window is a tool window (not in Alt+Tab), so when the user switches away it would
 /// linger behind other apps. Hide it instead, so it only comes back via Alt+Q.
 fn hide_main_after_blur(app: tauri::AppHandle) {
@@ -90,7 +103,7 @@ fn hide_main_after_blur(app: tauri::AppHandle) {
         // Let focus settle: a native dialog or the quick note may be what took it.
         std::thread::sleep(Duration::from_millis(150));
         let Some(win) = app.get_webview_window("main") else { return };
-        if !win.is_visible().unwrap_or(false) || foreground_is_ours(&app) {
+        if !win.is_visible().unwrap_or(false) || foreground_is_ours(&app) || mouse_button_held() {
             return;
         }
         let _ = win.emit("parking://flush-save", ());
@@ -116,6 +129,9 @@ fn watch_main_foreground(app: tauri::AppHandle) {
             }
             if foreground_is_ours(&app) {
                 was_in_front = true;
+                away_ticks = 0;
+            } else if mouse_button_held() {
+                // A drag from another app may be heading for the board: wait until it is dropped
                 away_ticks = 0;
             } else if was_in_front {
                 // Two ticks in a row (~400 ms) so a brief flicker mid-gesture doesn't hide it.
@@ -195,6 +211,13 @@ fn hide_main_window(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         hide_window_cleanly(&win);
     }
+}
+
+/// Bring the main window to the front, e.g. after something was dropped onto it from another app
+/// (a drop does not activate the target window).
+#[tauri::command]
+fn focus_main_window(app: tauri::AppHandle) {
+    show_and_focus_window(&app, "main");
 }
 
 #[tauri::command]
@@ -288,6 +311,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             hide_main_window,
+            focus_main_window,
             hide_quick_note,
             open_main_from_quick_note,
             quit_app,
@@ -393,6 +417,9 @@ pub fn run() {
                 .center()
                 .visible(!start_hidden)
                 .initialization_script(&init_script)
+                // Let the page receive HTML5 drag & drop (files, images, links from other apps);
+                // Tauri's native handler would otherwise swallow drops on Windows.
+                .disable_drag_drop_handler()
                 .build()?;
 
             apply_tool_window_style(&main_win);

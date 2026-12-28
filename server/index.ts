@@ -131,7 +131,7 @@ export function createApp(options: CreateAppOptions = {}): {
   app.onError((err, c) => {
     if (err instanceof WorkspaceError) {
       const body: ApiErrorResponse = { error: err.message, code: err.code };
-      return c.json(body, err.status as 400 | 403 | 404 | 415 | 416 | 500);
+      return c.json(body, err.status as 400 | 403 | 404 | 409 | 415 | 416 | 500);
     }
     console.error("Unhandled server error:", err);
     const body: ApiErrorResponse = { error: "Internal server error" };
@@ -163,7 +163,7 @@ export function createApp(options: CreateAppOptions = {}): {
       const body: ApiErrorResponse = { error: "Invalid JSON body", code: "INVALID_JSON" };
       return c.json(body, 400);
     }
-    const result = await workspace.saveCanvas(payload);
+    const result = await workspace.saveCanvas(payload, c.req.query("folder"));
     return c.json(result);
   });
 

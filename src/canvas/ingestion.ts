@@ -9,25 +9,9 @@ import type {
 import { api } from "../lib/api";
 import type { Point } from "../lib/geometry";
 import { parseUrl } from "../lib/urlParser";
+import { fitTextBox } from "./textLayout";
 import { extractPdfCover, uploadPdfCover } from "../pdf/pdfCover";
 import { useCanvasStore } from "../store/canvasStore";
-
-export type UrlDropHandler = (
-  urls: Array<{ url: string; titleHint?: string }>,
-  worldPoint: Point
-) => void;
-export type PdfDropHandler = (files: File[], worldPoint: Point) => Promise<void>;
-
-let urlHandler: UrlDropHandler | null = null;
-let pdfHandler: PdfDropHandler | null = null;
-
-export function registerUrlDropHandler(handler: UrlDropHandler): void {
-  urlHandler = handler;
-}
-
-export function registerPdfDropHandler(handler: PdfDropHandler): void {
-  pdfHandler = handler;
-}
 
 export function classifyText(raw: string): "text" | "note" {
   const trimmed = raw.trim();
@@ -133,11 +117,11 @@ export async function ingestFiles(files: File[], worldPoint: Point): Promise<voi
   const pdfFiles = files.filter(isPdfFile);
   const otherFiles = files.filter((f) => !isPdfFile(f));
 
-  if (pdfFiles.length > 0 && pdfHandler) {
-    await pdfHandler(pdfFiles, worldPoint);
+  if (pdfFiles.length > 0) {
+    await ingestPdfs(pdfFiles, worldPoint);
   }
 
-  const queue = pdfHandler ? otherFiles : files;
+  const queue = otherFiles;
   if (queue.length === 0) return;
 
   const store = useCanvasStore.getState();
@@ -205,8 +189,8 @@ function ingestTextOrUrls(text: string, html: string, worldPoint: Point): boolea
   const htmlUrls = plainUrls.length === 0 && html ? extractUrlsFromHtml(html) : [];
   const urls = plainUrls.length > 0 ? plainUrls : htmlUrls;
 
-  if (urls.length > 0 && urlHandler) {
-    urlHandler(urls, worldPoint);
+  if (urls.length > 0) {
+    ingestUrls(urls, worldPoint);
     return true;
   }
 
@@ -217,22 +201,25 @@ function ingestTextOrUrls(text: string, html: string, worldPoint: Point): boolea
   const kind = classifyText(trimmed);
 
   if (kind === "text") {
-    const wrappedWidth = Math.max(160, Math.min(440, Math.round(trimmed.length * 10.2 + 28)));
-    const approxLines = Math.max(1, Math.ceil((trimmed.length * 10.2) / Math.max(1, wrappedWidth - 20)));
-    const height = Math.max(36, Math.round(approxLines * 25 + 12));
     const textColor =
       store.style.strokeColor === "#181a1f" || store.style.strokeColor === "#eceef2"
         ? store.theme === "dark"
           ? "#e2e8f0"
           : "#1e293b"
         : store.style.strokeColor;
+    // Short text fits on one line; anything wider than 440px wraps at 440
+    const base = { text: trimmed, fontSize: 18, fontFamily: "sans" as const, width: 0 };
+    const natural = fitTextBox(base);
+    const fixedWidth = natural.width > 440;
+    const box = fixedWidth ? fitTextBox({ ...base, width: 440, fixedWidth }) : natural;
     const el: TextElement = {
       id: `text-${crypto.randomUUID().slice(0, 8)}`,
       type: "text",
       x: worldPoint.x,
       y: worldPoint.y,
-      width: wrappedWidth,
-      height,
+      width: box.width,
+      height: box.height,
+      ...(fixedWidth ? { fixedWidth } : {}),
       opacity: 1,
       text: trimmed,
       fontSize: 18,
@@ -360,9 +347,6 @@ export function ingestUrls(
   }
 }
 
-// Register default URL handler immediately
-registerUrlDropHandler(ingestUrls);
-
 export async function ingestPdfs(files: File[], worldPoint: Point): Promise<void> {
   const store = useCanvasStore.getState();
   const positions = computeCascadeOffsets(files.length, worldPoint, 240, 320, 28);
@@ -406,8 +390,6 @@ export async function ingestPdfs(files: File[], worldPoint: Point): Promise<void
     })
   );
 }
-
-registerPdfDropHandler(ingestPdfs);
 
 export function ingestPaste(e: ClipboardEvent, worldPoint: Point): boolean {
   const dt = e.clipboardData;

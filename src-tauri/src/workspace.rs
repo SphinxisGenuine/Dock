@@ -253,8 +253,8 @@ async fn atomic_write_json<T: Serialize>(target_path: &Path, data: &T) -> Result
         file.write_all(content.as_bytes()).await?;
         file.sync_all().await?;
         drop(file);
-        fs::rename(&tmp_path, target_path).await?;
-        Ok(())
+        rename_with_retry(&tmp_path, target_path).await
+
     }
     .await;
 
@@ -264,6 +264,76 @@ async fn atomic_write_json<T: Serialize>(target_path: &Path, data: &T) -> Result
     }
 
     Ok(())
+}
+
+/// On Windows a rename onto a file that an indexer or antivirus has open briefly fails with
+/// "access denied"; retry a few times before giving up.
+pub(crate) async fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 0u64;
+    loop {
+        match fs::rename(from, to).await {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < 6 && err.kind() == std::io::ErrorKind::PermissionDenied => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(40 * attempt)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn backup_path(canvas_path: &Path) -> PathBuf {
+    let mut name = canvas_path.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    name.push(".bak");
+    canvas_path.with_file_name(name)
+}
+
+/// Read and validate a canvas file.
+async fn read_canvas_file(path: &Path) -> Result<Value, WorkspaceError> {
+    let raw = fs::read_to_string(path).await?;
+    let parsed: Value = serde_json::from_str(&raw).map_err(|_| {
+        WorkspaceError::bad_request("INVALID_CANVAS_FILE", "canvas.json contains invalid JSON")
+    })?;
+    if !is_valid_canvas_document(&parsed) {
+        return Err(WorkspaceError::bad_request(
+            "INVALID_CANVAS_FILE",
+            "canvas.json does not match schemaVersion 1",
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Read canvas.json; if it is damaged, set it aside and restore the last good copy
+/// (canvas.json.bak, written before every save) so a bad write never costs the board.
+async fn read_canvas_with_recovery(canvas_path: &Path) -> Result<Value, WorkspaceError> {
+    match read_canvas_file(canvas_path).await {
+        Ok(v) => Ok(v),
+        Err(err) if err.code == "INVALID_CANVAS_FILE" => {
+            let bak = backup_path(canvas_path);
+            let Ok(good) = read_canvas_file(&bak).await else {
+                return Err(err);
+            };
+            let stamp = now_iso_string().replace([':', '.'], "-");
+            let mut corrupt_name = canvas_path.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+            corrupt_name.push(format!(".corrupt-{stamp}"));
+            let _ = fs::copy(canvas_path, canvas_path.with_file_name(corrupt_name)).await;
+            atomic_write_json(canvas_path, &good).await?;
+            eprintln!("Recovered {} from its backup", canvas_path.display());
+            Ok(good)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Keep the current canvas.json as canvas.json.bak before it is replaced.
+async fn backup_canvas(canvas_path: &Path) {
+    let bak = backup_path(canvas_path);
+    let mut tmp_name = bak.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    tmp_name.push(".tmp");
+    let tmp = bak.with_file_name(tmp_name);
+    if fs::copy(canvas_path, &tmp).await.is_ok() && rename_with_retry(&tmp, &bak).await.is_err() {
+        let _ = fs::remove_file(&tmp).await;
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -492,24 +562,22 @@ impl WorkspaceManager {
         fs::create_dir_all(&ws.assets_dir).await?;
         fs::create_dir_all(&ws.cache_dir).await?;
 
-        match fs::read_to_string(&ws.canvas_path).await {
-            Ok(existing) => {
-                let parsed: Value = serde_json::from_str(&existing).map_err(|_| {
-                    WorkspaceError::bad_request(
-                        "INVALID_CANVAS_FILE",
-                        "Existing canvas.json contains invalid JSON",
-                    )
-                })?;
-                if !is_valid_canvas_document(&parsed) {
-                    return Err(WorkspaceError::bad_request(
-                        "INVALID_CANVAS_FILE",
-                        "Existing canvas.json is invalid or unsupported schema version",
-                    ));
-                }
+        match fs::metadata(&ws.canvas_path).await {
+            Ok(_) => {
+                let lock = self.lock_for(&ws.canvas_path).await;
+                let _guard = lock.lock().await;
+                read_canvas_with_recovery(&ws.canvas_path).await?;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                let empty = create_empty_canvas(&ws.label);
-                atomic_write_json(&ws.canvas_path, &empty).await?;
+                // A lost canvas.json with a surviving backup is restored, not replaced by an empty board
+                let bak = backup_path(&ws.canvas_path);
+                match read_canvas_file(&bak).await {
+                    Ok(good) => atomic_write_json(&ws.canvas_path, &good).await?,
+                    Err(_) => {
+                        let empty = create_empty_canvas(&ws.label);
+                        atomic_write_json(&ws.canvas_path, &empty).await?;
+                    }
+                }
             }
             Err(err) => return Err(err.into()),
         }
@@ -595,16 +663,11 @@ impl WorkspaceManager {
 
     pub async fn load_canvas(&self) -> Result<CanvasResponse, WorkspaceError> {
         let ws = self.get_active_workspace().await?;
-        let raw = fs::read_to_string(&ws.canvas_path).await?;
-        let parsed: Value = serde_json::from_str(&raw).map_err(|_| {
-            WorkspaceError::bad_request("INVALID_CANVAS_FILE", "canvas.json contains invalid JSON")
-        })?;
-        if !is_valid_canvas_document(&parsed) {
-            return Err(WorkspaceError::bad_request(
-                "INVALID_CANVAS_FILE",
-                "canvas.json does not match schemaVersion 1",
-            ));
-        }
+        let parsed = {
+            let lock = self.lock_for(&ws.canvas_path).await;
+            let _guard = lock.lock().await;
+            read_canvas_with_recovery(&ws.canvas_path).await?
+        };
         let doc: CanvasDocument = serde_json::from_value(parsed).map_err(|_| {
             WorkspaceError::bad_request("INVALID_CANVAS_FILE", "canvas.json schema error")
         })?;
@@ -617,6 +680,16 @@ impl WorkspaceManager {
     }
 
     pub async fn save_canvas(&self, payload: Value) -> Result<SaveCanvasResponse, WorkspaceError> {
+        self.save_canvas_for(payload, None).await
+    }
+
+    /// Save the board. `expected_folder` is the folder the client loaded the board from: if the
+    /// active folder changed since, the save is refused so one board never overwrites another.
+    pub async fn save_canvas_for(
+        &self,
+        payload: Value,
+        expected_folder: Option<&str>,
+    ) -> Result<SaveCanvasResponse, WorkspaceError> {
         if !is_valid_canvas_document(&payload) {
             return Err(WorkspaceError::bad_request(
                 "INVALID_CANVAS_PAYLOAD",
@@ -628,12 +701,23 @@ impl WorkspaceManager {
         })?;
 
         let ws = self.get_active_workspace().await?;
+        if let Some(expected) = expected_folder {
+            let expected_norm = normalize_folder_path(expected)?.to_string_lossy().to_lowercase();
+            if expected_norm != ws.folder_path.to_lowercase() {
+                return Err(WorkspaceError::new(
+                    axum::http::StatusCode::CONFLICT,
+                    "FOLDER_MISMATCH",
+                    "This board belongs to a folder that is no longer open",
+                ));
+            }
+        }
         let updated_at = now_iso_string();
         doc.updated_at = updated_at.clone();
         let stamped = dedupe_z_order(doc);
 
         let lock = self.lock_for(&ws.canvas_path).await;
         let _guard = lock.lock().await;
+        backup_canvas(&ws.canvas_path).await;
         atomic_write_json(&ws.canvas_path, &stamped).await?;
 
         Ok(SaveCanvasResponse {
@@ -717,19 +801,7 @@ impl WorkspaceManager {
             let lock = self.lock_for(&ws.canvas_path).await;
             let _guard = lock.lock().await;
 
-            let raw = fs::read_to_string(&ws.canvas_path).await?;
-            let parsed: Value = serde_json::from_str(&raw).map_err(|_| {
-                WorkspaceError::bad_request(
-                    "INVALID_CANVAS_FILE",
-                    "canvas.json contains invalid JSON",
-                )
-            })?;
-            if !is_valid_canvas_document(&parsed) {
-                return Err(WorkspaceError::bad_request(
-                    "INVALID_CANVAS_FILE",
-                    "canvas.json does not match schemaVersion 1",
-                ));
-            }
+            let parsed = read_canvas_with_recovery(&ws.canvas_path).await?;
             let mut doc: CanvasDocument = serde_json::from_value(parsed).map_err(|_| {
                 WorkspaceError::bad_request("INVALID_CANVAS_FILE", "canvas.json schema error")
             })?;
@@ -755,6 +827,7 @@ impl WorkspaceManager {
             doc.updated_at = now.clone();
 
             let stamped = dedupe_z_order(doc);
+            backup_canvas(&ws.canvas_path).await;
             atomic_write_json(&ws.canvas_path, &stamped).await?;
         }
 
@@ -765,5 +838,55 @@ impl WorkspaceManager {
             element_id,
             updated_at: now,
         })
+    }
+}
+
+#[cfg(test)]
+mod durability_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    async fn setup() -> (TempDir, WorkspaceManager, PathBuf) {
+        let tmp = TempDir::new().expect("tempdir");
+        let board = tmp.path().join("Board");
+        let manager = WorkspaceManager::new(WorkspaceOptions {
+            config_path: Some(tmp.path().join("config.json")),
+            default_dir: Some(board.clone()),
+        });
+        manager.init_workspace(None).await.expect("init");
+        (tmp, manager, board.join(CANVAS_FILE_NAME))
+    }
+
+    fn doc(title: &str) -> Value {
+        serde_json::to_value(create_empty_canvas(title)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn keeps_previous_version_as_backup_and_recovers_from_corruption() {
+        let (_tmp, manager, canvas_path) = setup().await;
+        manager.save_canvas(doc("first")).await.unwrap();
+        manager.save_canvas(doc("second")).await.unwrap();
+        let bak: Value = serde_json::from_str(&fs::read_to_string(backup_path(&canvas_path)).await.unwrap()).unwrap();
+        assert_eq!(bak["title"], "first");
+
+        fs::write(&canvas_path, "{\"schemaVersion\": 1, \"tit").await.unwrap();
+        let loaded = manager.load_canvas().await.expect("recovered");
+        assert_eq!(loaded.document.title, "first");
+        let mut entries = fs::read_dir(canvas_path.parent().unwrap()).await.unwrap();
+        let mut saw_corrupt_copy = false;
+        while let Some(e) = entries.next_entry().await.unwrap() {
+            saw_corrupt_copy |= e.file_name().to_string_lossy().starts_with("canvas.json.corrupt-");
+        }
+        assert!(saw_corrupt_copy);
+    }
+
+    #[tokio::test]
+    async fn refuses_save_for_a_folder_that_is_no_longer_open() {
+        let (tmp, manager, _) = setup().await;
+        let other = tmp.path().join("Other").to_string_lossy().to_string();
+        let err = manager.save_canvas_for(doc("x"), Some(&other)).await.unwrap_err();
+        assert_eq!(err.code, "FOLDER_MISMATCH");
+        let active = manager.get_active_workspace().await.unwrap().folder_path;
+        manager.save_canvas_for(doc("y"), Some(&active)).await.expect("same folder saves");
     }
 }

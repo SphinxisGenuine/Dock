@@ -38,16 +38,6 @@ export function frameTitleText(frame: FrameElement): string {
   return frame.title.trim() || "Untitled frame";
 }
 
-/** Rendered bounds of a frame body (collapsed frames shrink to a title bar). */
-export function getFrameBodyRect(frame: FrameElement): Rect {
-  return {
-    x: frame.x,
-    y: frame.y,
-    width: frame.width,
-    height: frame.collapsed ? FRAME_COLLAPSED_HEIGHT : frame.height,
-  };
-}
-
 /**
  * World-space rect of the title chip sitting above the frame's top-left corner.
  * `textWidthPx` is the measured title width in screen pixels.
@@ -86,15 +76,6 @@ export function findContainingFrame(
     if (!best || f.width * f.height < best.width * best.height) best = f;
   }
   return best?.id;
-}
-
-/** Ids of all members of a frame. */
-export function getFrameMemberIds(elements: Record<string, CanvasElement>, frameId: string): string[] {
-  const out: string[] = [];
-  for (const el of Object.values(elements)) {
-    if (el.frameId === frameId) out.push(el.id);
-  }
-  return out;
 }
 
 /**

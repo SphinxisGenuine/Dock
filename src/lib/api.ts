@@ -73,8 +73,10 @@ export const api = {
     return requestJson<CanvasResponse>("/api/canvas");
   },
 
-  saveCanvas(doc: CanvasDocument): Promise<SaveCanvasResponse> {
-    return requestJson<SaveCanvasResponse>("/api/canvas", {
+  /** `folderPath` is the folder the board was loaded from; the server refuses the save if another is open. */
+  saveCanvas(doc: CanvasDocument, folderPath?: string): Promise<SaveCanvasResponse> {
+    const query = folderPath ? `?folder=${encodeURIComponent(folderPath)}` : "";
+    return requestJson<SaveCanvasResponse>(`/api/canvas${query}`, {
       method: "PUT",
       body: JSON.stringify(doc),
     });
@@ -117,11 +119,6 @@ export const api = {
     });
   },
 
-  deleteAsset(assetId: string): Promise<{ deleted: true }> {
-    return requestJson<{ deleted: true }>(`/api/assets/${encodeURIComponent(assetId)}`, {
-      method: "DELETE",
-    });
-  },
 
   updateTextAsset(assetId: string, content: string): Promise<AssetMeta> {
     return requestJson<AssetMeta>(`/api/assets/${encodeURIComponent(assetId)}`, {

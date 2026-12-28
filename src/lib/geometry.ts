@@ -364,9 +364,15 @@ export function hitTestAnchorPoint(
   return null;
 }
 
-export function hitTestHandle(worldPt: Point, rect: Rect, zoom: number): HandleId | null {
+export function hitTestHandle(
+  worldPt: Point,
+  rect: Rect,
+  zoom: number,
+  exclude?: readonly HandleId[]
+): HandleId | null {
   const radius = 8 / Math.max(0.25, zoom);
   for (const handle of getResizeHandles(rect)) {
+    if (exclude?.includes(handle.id)) continue;
     if (Math.abs(worldPt.x - handle.x) <= radius && Math.abs(worldPt.y - handle.y) <= radius) {
       return handle.id;
     }

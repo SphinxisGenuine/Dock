@@ -198,6 +198,8 @@ export function QuickNoteWindow() {
         setStatusKind("idle");
       } catch (err) {
         if (revision !== draftRevisionRef.current) return;
+        // Still unsaved: the next flush (hide, blur, commit) tries again
+        pendingSaveRef.current = true;
         setStatusText(err instanceof Error ? err.message : "Failed to save draft");
         setStatusKind("error");
       } finally {

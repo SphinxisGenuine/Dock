@@ -33,7 +33,8 @@ Most whiteboards and note apps lock your thinking inside cloud accounts, proprie
 
 - **One Folder = One Infinite Canvas:** Every board lives in a plain folder on your PC (`canvas.json` + `assets/`). No accounts, no cloud sync required, no hidden database—easy to back up, move, or version-control.
 - **Built for Speed at Scale:** Uses a hybrid **HTML5 2D Canvas + virtualized DOM overlay** with an `rbush` R-tree spatial index and cached WebP thumbnail mips so panning and zooming stays smooth even with hundreds of mixed items.
-- **Frictionless Capture:** Drag-and-drop or paste (`Ctrl+V`) URLs, images, PDFs, Markdown/README files, or any file straight onto the board.
+- **Frictionless Capture:** Drag-and-drop or paste (`Ctrl+V`) URLs, images, PDFs, Markdown/README files, or any file straight onto the board. Mid-drag from another app, press `Alt+Q` to summon the board and drop onto it.
+- **Copy Out, Paste Back:** `Ctrl+C` / `Ctrl+X` on selected items copies them: a picture goes on the clipboard as an image, links as their URLs, text and notes as text; pasting into Dock recreates the items themselves.
 - **Expressive Lightweight Thinking:** Add text, Markdown sticky notes, clean or Excalidraw-style sketchy shapes (`roughjs`), smart-bound arrows/connectors, and tapered freehand ink (`perfect-freehand`).
 - **Smart, Privacy-Safe Link Cards:** Recognizes YouTube, Reddit, X, GitHub (repos, issues, PRs, profiles), and generic web links—caching thumbnails locally with strict SSRF protection and graceful offline fallback.
 - **Book-Style PDF Reader:** Click any PDF on the canvas to read it inside a clean book UI—either as an **in-app tab** or **popped out into a floating resizable panel** over your board, with spread/single-page modes, themes (`light` / `sepia` / `dark`), and per-book reading progress saved automatically.
@@ -47,7 +48,7 @@ Dock runs as a **native Windows desktop app (Tauri v2 + Rust)** and can also be 
 ### Desktop Shell & Rust Backend (`src-tauri/`)
 - **Window & Native Integration:** Tauri v2 renders the React UI in Windows' built-in **Edge WebView2** (no bundled Chromium) and includes native Windows folder browsing (`tauri-plugin-dialog`).
 - **Embedded Local Server (`axum` + `tokio`):** Bound strictly to `127.0.0.1` (default port `4310`, falling back to an ephemeral port in release builds if `4310` is busy) with Host, Origin/CSRF, and payload-size enforcement.
-- **Crash-Safe Workspace Persistence (`workspace.rs`):** Serialized per-file write locks and atomic writes (`temp file -> sync_all -> rename`) so `canvas.json` and `~/.parking/config.json` are never half-written.
+- **Crash-Safe Workspace Persistence (`workspace.rs`):** Serialized per-file write locks and atomic writes (`temp file -> sync_all -> rename`, retried if Windows briefly locks the file) so `canvas.json` and `~/.parking/config.json` are never half-written. The previous version is kept as `canvas.json.bak`; a damaged `canvas.json` is set aside as `canvas.json.corrupt-<time>` and restored from the backup on load. Saves carry the folder they belong to and are refused if another folder is open, so one board can never overwrite another. In the app, every change is saved within ~0.4 s, failed saves retry with backoff until they land, and switching folders or quitting waits for (or warns about) unsaved changes.
 - **Asset Store & Streaming (`assets.rs`):** Path-traversal and `canonicalize` symlink containment, EXIF-aware WebP thumbnail generation (`sm` 320px, `md` 1024px, `cover` 640px via the `image` crate), HTTP `Range` (`206 Partial Content`) streaming for large PDFs, and `sandbox` CSP + `attachment` headers for SVGs and generic downloads.
 - **SSRF-Safe Link Previews (`link_preview.rs`):** DNS pre-resolution blocking private/loopback/link-local/ULA/NAT64/6to4 ranges, IP-pinned `reqwest` requests, and manual redirect verification.
 
@@ -65,6 +66,7 @@ Dock runs as a **native Windows desktop app (Tauri v2 + Rust)** and can also be 
 ```text
 <your-canvas-folder>/
 ├── canvas.json              # Canvas elements, camera, preferences, PDF reading state
+├── canvas.json.bak          # The previous version, kept before every save
 └── assets/
     ├── <assetId>.<ext>      # Original pasted/dropped images, PDFs, Markdown, files
     └── .cache/              # Regenerable WebP thumbnails & PDF cover images

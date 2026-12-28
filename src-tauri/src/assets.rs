@@ -193,8 +193,7 @@ async fn atomic_write_binary(target_path: &Path, data: &[u8]) -> Result<(), Work
         file.write_all(data).await?;
         file.sync_all().await?;
         drop(file);
-        fs::rename(&tmp_path, target_path).await?;
-        Ok(())
+        crate::workspace::rename_with_retry(&tmp_path, target_path).await
     }
     .await;
 

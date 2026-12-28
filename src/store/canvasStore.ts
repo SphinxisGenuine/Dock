@@ -11,8 +11,9 @@ import {
   type ExcerptElement,
   type PdfReadingState,
 } from "../../shared/canvas";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
 import { getElementBounds, unionBounds } from "../lib/geometry";
+import { normalizeTextHeights } from "../canvas/textLayout";
 import { FRAME_WRAP_PADDING, findContainingFrame, isFrame } from "../canvas/frames";
 import {
   buildExcerptElement,
@@ -111,9 +112,39 @@ function applyElementDiff(
   return next;
 }
 
+/*
+ * Save pipeline. Every change bumps `localRev`; a save sends the whole document and, once the
+ * server has written it atomically, marks that revision as saved. Saves never overlap, a failed
+ * save is retried with backoff until it succeeds, and `flushSave()` resolves only once every change
+ * made before the call is on disk (or reports that it could not be saved).
+ */
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
-let saveInFlight = false;
-let saveQueued = false;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryDelayMs = 0;
+let inFlight: Promise<boolean> | null = null;
+let localRev = 0;
+let savedRev = 0;
+/** Folder the current document was loaded from; saves are refused by the server if another folder is open. */
+let docFolder = "";
+/** Every element id this session has seen, so remote additions (Quick Note) can be merged without resurrecting local deletes. */
+const knownIds = new Set<string>();
+
+export function hasUnsavedChanges(): boolean {
+  return savedRev < localRev;
+}
+
+function resetSaveState(folderPath: string, doc: CanvasDocument): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  if (retryTimer) clearTimeout(retryTimer);
+  saveTimer = null;
+  retryTimer = null;
+  retryDelayMs = 0;
+  localRev = 0;
+  savedRev = 0;
+  docFolder = folderPath;
+  knownIds.clear();
+  for (const id of Object.keys(doc.elements)) knownIds.add(id);
+}
 
 export interface CanvasStoreState {
   loadState: "idle" | "loading" | "ready" | "error";
@@ -166,15 +197,54 @@ export interface CanvasStoreState {
   sendBackward: (ids: string[]) => void;
   undo: () => void;
   redo: () => void;
-  flushSave: () => Promise<void>;
+  /** Write every pending change to disk. Resolves false if it could not be saved (it keeps retrying). */
+  flushSave: () => Promise<boolean>;
+  /** Pull in elements another window added on disk (Quick Note), keeping local edits and history. */
+  mergeRemoteChanges: () => Promise<void>;
 }
 
 function scheduleSave(get: () => CanvasStoreState, delayMs = SAVE_DEBOUNCE_MS): void {
+  localRev += 1;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = null;
     void get().flushSave();
   }, delayMs);
+}
+
+async function runSave(
+  get: () => CanvasStoreState,
+  set: (partial: Partial<CanvasStoreState>) => void
+): Promise<boolean> {
+  const { document: doc, camera } = get();
+  if (!doc) return true;
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  const rev = localRev;
+  const payload: CanvasDocument = doc.camera === camera ? doc : { ...doc, camera };
+  set({ saveStatus: "saving" });
+  try {
+    const res = await api.saveCanvas(payload, docFolder);
+    savedRev = Math.max(savedRev, rev);
+    retryDelayMs = 0;
+    if (savedRev >= localRev) set({ saveStatus: "saved", saveError: null, folderLabel: res.label });
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Save failed";
+    set({ saveStatus: "error", saveError: message });
+    const permanent = err instanceof ApiError && (err.code === "FOLDER_MISMATCH" || err.status === 413);
+    if (!permanent) {
+      // Keep trying in the background: the change stays in memory until it reaches disk
+      retryDelayMs = Math.min(30_000, retryDelayMs ? retryDelayMs * 2 : 1_000);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void get().flushSave();
+      }, retryDelayMs);
+    }
+    return false;
+  }
 }
 
 const initialTheme = typeof window !== "undefined" ? loadInitialTheme() : "light";
@@ -214,7 +284,14 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   async load() {
     set({ loadState: "loading", loadError: null });
     try {
+      if (hasUnsavedChanges() || inFlight) {
+        // Never replace a board that still has changes on their way to disk
+        const saved = await get().flushSave();
+        if (!saved) throw new Error(get().saveError ?? "Unsaved changes could not be written");
+      }
       const res = await api.getCanvas();
+      res.document = normalizeTextHeights(res.document);
+      resetSaveState(res.folderPath, res.document);
       set((state) => ({
         loadState: "ready",
         folderPath: res.folderPath,
@@ -241,8 +318,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   async switchFolder(folderPath: string) {
-    await get().flushSave();
+    // Refuse to leave a board whose changes are not on disk yet
+    const saved = await get().flushSave();
+    if (!saved) throw new Error(get().saveError ?? "Unsaved changes could not be written");
     const res = await api.openFolder(folderPath);
+    res.document = normalizeTextHeights(res.document);
+    resetSaveState(res.folderPath, res.document);
     set((state) => ({
       loadState: "ready",
       loadError: null,
@@ -550,6 +631,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           framesCache = null;
         }
         nextElements[op.element.id] = element;
+        knownIds.add(op.element.id);
         touchedIds.add(op.element.id);
         if (!exists) {
           ensureZCopy();
@@ -818,36 +900,35 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    const { document: doc, camera } = get();
-    if (!doc) return;
+    const target = localRev;
+    while (savedRev < target) {
+      if (!get().document) return true;
+      // Cleared asynchronously (after assignment), so a stale promise can never be awaited twice
+      inFlight ??= runSave(get, set).finally(() => {
+        inFlight = null;
+      });
+      const ok = await inFlight;
+      if (!ok) return false;
+    }
+    return true;
+  },
 
-    if (saveInFlight) {
-      saveQueued = true;
+  async mergeRemoteChanges() {
+    const local = get().document;
+    if (!local) return;
+    let res: Awaited<ReturnType<typeof api.getCanvas>>;
+    try {
+      res = await api.getCanvas();
+    } catch {
       return;
     }
-
-    const payload: CanvasDocument =
-      doc.camera === camera ? doc : { ...doc, camera };
-
-    saveInFlight = true;
-    set({ saveStatus: "saving", saveError: null });
-
-    try {
-      const res = await api.saveCanvas(payload);
-      if (get().document === doc && get().camera === camera) {
-        set({ saveStatus: "saved", saveError: null, folderLabel: res.label });
-      }
-    } catch (err) {
-      set({
-        saveStatus: "error",
-        saveError: err instanceof Error ? err.message : "Save failed",
-      });
-    } finally {
-      saveInFlight = false;
-      if (saveQueued) {
-        saveQueued = false;
-        void get().flushSave();
-      }
+    const doc = get().document;
+    if (!doc || res.folderPath.toLowerCase() !== docFolder.toLowerCase()) return;
+    const ops: CanvasOp[] = [];
+    for (const id of res.document.zOrder) {
+      const el = res.document.elements[id];
+      if (el && !doc.elements[id] && !knownIds.has(id)) ops.push({ type: "upsert", element: el });
     }
+    if (ops.length > 0) get().applyOps(ops, { recordHistory: false });
   },
 }));

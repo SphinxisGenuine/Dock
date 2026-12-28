@@ -57,6 +57,48 @@ import {
 import { ImageCache } from "./imageCache";
 import { RoughDrawableCache } from "./roughCache";
 import { SpatialIndex } from "./spatialIndex";
+import { cloneElements } from "./clipboard";
+import { TEXT_PAD, clampFontSize, fitTextBox, layoutForRender, textFont } from "./textLayout";
+
+/** Text height always follows its content, so text boxes have no top/bottom handles. */
+const TEXT_EXCLUDED_HANDLES: readonly HandleId[] = ["n", "s"];
+/**
+ * Resize a text box the way the user expects:
+ * - a corner scales the text (font size follows the drag) and keeps the opposite corner pinned;
+ * - a side handle sets the wrap width, and the height follows the wrapped content.
+ */
+function resizeTextElement(start: TextElement, startRect: Rect, handle: HandleId, next: Rect): Partial<TextElement> {
+  const right = startRect.x + startRect.width;
+  const bottom = startRect.y + startRect.height;
+  if (handle === "e" || handle === "w") {
+    const minWidth = Math.ceil(start.fontSize * 1.2 + TEXT_PAD * 2);
+    const width = Math.max(minWidth, Math.round(next.width));
+    const box = fitTextBox({ ...start, width, fixedWidth: true });
+    return {
+      x: handle === "w" ? right - box.width : startRect.x,
+      y: startRect.y,
+      width: box.width,
+      height: box.height,
+      fixedWidth: true,
+    };
+  }
+  const ratio = startRect.width > 0 ? next.width / startRect.width : 1;
+  const fontSize = clampFontSize(start.fontSize * ratio);
+  const applied = fontSize / start.fontSize;
+  const scaled = { ...start, fontSize, width: Math.round(start.width * applied) };
+  const box = fitTextBox(scaled);
+  return {
+    x: handle.includes("w") ? right - box.width : startRect.x,
+    y: handle.includes("n") ? bottom - box.height : startRect.y,
+    width: box.width,
+    height: box.height,
+    fontSize,
+  };
+}
+
+function excludedHandles(el: CanvasElement | undefined): readonly HandleId[] | undefined {
+  return el?.type === "text" ? TEXT_EXCLUDED_HANDLES : undefined;
+}
 
 export interface CanvasSnapshot {
   document: CanvasDocument;
@@ -86,7 +128,8 @@ type InteractionState =
       startWorld: Point;
       startRect: Rect;
       lockAspect: boolean;
-      startFontSize?: number;
+      /** Text being resized, as it was when the drag started. */
+      startText?: TextElement;
       coalesceKey: string;
     }
   | {
@@ -511,7 +554,8 @@ export class CanvasEngine {
     this.scheduleRender();
   }
 
-  private getViewportWorldRect(overscanPx = OVERSCAN_PX): Rect {
+  /** The part of the board on screen in world coordinates, widened by `overscanPx` screen pixels. */
+  getViewportWorldRect(overscanPx = OVERSCAN_PX): Rect {
     const cam = this.snapshot?.camera ?? { x: 0, y: 0, zoom: 1 };
     const pad = overscanPx / cam.zoom;
     return {
@@ -679,7 +723,8 @@ export class CanvasEngine {
           hud,
           selectedBounds[0]!,
           cam.zoom,
-          onlyEl?.type !== "stroke" && !(onlyEl?.type === "frame" && onlyEl.collapsed)
+          onlyEl?.type !== "stroke" && !(onlyEl?.type === "frame" && onlyEl.collapsed),
+          excludedHandles(onlyEl)
         );
         if (onlyEl && isConnectableElement(onlyEl)) {
           this.drawConnectionAnchors(hud, onlyEl, cam.zoom, null);
@@ -1023,58 +1068,30 @@ export class CanvasEngine {
   }
 
   private drawText(ctx: CanvasRenderingContext2D, el: TextElement): void {
-    const family =
-      el.fontFamily === "hand"
-        ? '"Segoe Print", "Comic Sans MS", cursive'
-        : el.fontFamily === "serif"
-          ? 'Georgia, "Times New Roman", serif'
-          : el.fontFamily === "mono"
-            ? 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-            : 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+    const layout = layoutForRender(el);
     ctx.save();
     ctx.fillStyle = el.color;
-    ctx.font = `${el.italic ? "italic " : ""}${el.bold ? "700 " : ""}${el.fontSize}px ${family}`;
+    ctx.font = textFont(el);
     ctx.textBaseline = "top";
     ctx.textAlign = el.align;
-
-    const maxWidth = Math.max(40, el.width - 6);
-    const wrappedLines: string[] = [];
-    for (const rawLine of el.text.split("\n")) {
-      if (!rawLine) {
-        wrappedLines.push("");
-        continue;
-      }
-      const words = rawLine.split(/(\s+)/);
-      let current = "";
-      for (const part of words) {
-        const candidate = current + part;
-        if (current && ctx.measureText(candidate).width > maxWidth) {
-          wrappedLines.push(current.trimEnd());
-          current = part.trimStart();
-        } else {
-          current = candidate;
-        }
-      }
-      if (current) wrappedLines.push(current);
-    }
-
-    const lineHeight = el.fontSize * 1.38;
     const anchorX =
-      el.align === "center" ? el.x + el.width / 2 : el.align === "right" ? el.x + el.width : el.x;
-    for (let i = 0; i < wrappedLines.length; i += 1) {
-      const line = wrappedLines[i] ?? "";
-      const y = el.y + 2 + i * lineHeight;
-      ctx.fillText(line, anchorX + 2, y);
+      el.align === "center"
+        ? el.x + el.width / 2
+        : el.align === "right"
+          ? el.x + el.width - TEXT_PAD
+          : el.x + TEXT_PAD;
+    // Same half-leading as the editor's CSS line-height, so text doesn't shift when editing starts
+    const halfLeading = (layout.lineHeight - el.fontSize) / 2;
+    for (let i = 0; i < layout.lines.length; i += 1) {
+      const line = layout.lines[i] ?? "";
+      const y = el.y + TEXT_PAD + i * layout.lineHeight + halfLeading;
+      ctx.fillText(line, anchorX, y);
       if (el.underline && line.length > 0) {
         const lineW = ctx.measureText(line).width;
         const startX =
-          el.align === "center"
-            ? anchorX + 2 - lineW / 2
-            : el.align === "right"
-              ? anchorX + 2 - lineW
-              : anchorX + 2;
+          el.align === "center" ? anchorX - lineW / 2 : el.align === "right" ? anchorX - lineW : anchorX;
         const thickness = Math.max(1, Math.round(el.fontSize / 16));
-        ctx.fillRect(startX, y + el.fontSize * 1.08, lineW, thickness);
+        ctx.fillRect(startX, y + el.fontSize * 1.02, lineW, thickness);
       }
     }
     ctx.restore();
@@ -1122,7 +1139,8 @@ export class CanvasEngine {
     ctx: CanvasRenderingContext2D,
     r: Rect,
     zoom: number,
-    showHandles: boolean
+    showHandles: boolean,
+    exclude?: readonly HandleId[]
   ): void {
     const pad = 4 / zoom;
     const box = { x: r.x - pad, y: r.y - pad, width: r.width + pad * 2, height: r.height + pad * 2 };
@@ -1134,6 +1152,7 @@ export class CanvasEngine {
     if (showHandles) {
       const size = 7 / zoom;
       for (const h of getResizeHandles(box)) {
+        if (exclude?.includes(h.id)) continue;
         ctx.fillStyle = "#ffffff";
         ctx.strokeStyle = "#2563eb";
         ctx.lineWidth = 1.5 / zoom;
@@ -1332,9 +1351,9 @@ export class CanvasEngine {
         id: `text-${crypto.randomUUID().slice(0, 8)}`,
         type: "text",
         x: worldPt.x,
-        y: worldPt.y,
-        width: Math.max(160, Math.round(style.fontSize * 9)),
-        height: Math.round(style.fontSize * 1.6),
+        // Click point marks the middle of the first line, so the caret appears where you clicked
+        y: worldPt.y - (style.fontSize * 1.38) / 2 - TEXT_PAD,
+        ...fitTextBox({ text: "", fontSize: style.fontSize, fontFamily: style.fontFamily, bold: style.bold, italic: style.italic, width: 0 }),
         opacity: style.opacity,
         text: "",
         fontSize: style.fontSize,
@@ -1421,7 +1440,8 @@ export class CanvasEngine {
         const handle = hitTestHandle(
           worldPt,
           { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 },
-          snap.camera.zoom
+          snap.camera.zoom,
+          excludedHandles(selEl)
         );
         if (handle) {
           this.interaction = {
@@ -1431,7 +1451,7 @@ export class CanvasEngine {
             startWorld: worldPt,
             startRect: b,
             lockAspect: selEl.type === "image" || selEl.type === "text" || e.shiftKey,
-            startFontSize: selEl.type === "text" ? selEl.fontSize : undefined,
+            startText: selEl.type === "text" ? selEl : undefined,
             coalesceKey: `resize-${selEl.id}-${Date.now()}`,
           };
           return;
@@ -1753,22 +1773,17 @@ export class CanvasEngine {
         this.interaction.lockAspect || e.shiftKey
       );
       const targetEl = snap.document.elements[this.interaction.id];
-      const textScalePatch: Partial<TextElement> = {};
-      if (targetEl?.type === "text" && this.interaction.startFontSize && this.interaction.startRect.height > 0) {
-        const ratio = next.height / this.interaction.startRect.height;
-        textScalePatch.fontSize = Math.round(Math.min(160, Math.max(8, this.interaction.startFontSize * ratio)));
+      let patch: Partial<CanvasElement> = { x: next.x, y: next.y, width: next.width, height: next.height };
+      if (this.interaction.startText) {
+        patch = resizeTextElement(this.interaction.startText, this.interaction.startRect, this.interaction.handle, next);
       }
       const ops: Array<{ type: "patch"; id: string; patch: Partial<CanvasElement> }> = [
-        {
-          type: "patch",
-          id: this.interaction.id,
-          patch: { x: next.x, y: next.y, width: next.width, height: next.height, ...textScalePatch },
-        },
+        { type: "patch", id: this.interaction.id, patch },
       ];
       if (targetEl) {
         const simulated: Record<string, CanvasElement> = {
           ...snap.document.elements,
-          [this.interaction.id]: { ...targetEl, ...next },
+          [this.interaction.id]: { ...targetEl, ...patch } as CanvasElement,
         };
         for (const connPatch of syncBoundConnectors(simulated, new Set([this.interaction.id]))) {
           ops.push({ type: "patch", id: connPatch.id, patch: connPatch.patch });
@@ -1828,7 +1843,8 @@ export class CanvasEngine {
           const handle = hitTestHandle(
             worldPt,
             { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 },
-            snap.camera.zoom
+            snap.camera.zoom,
+            excludedHandles(selEl)
           );
           if (handle) {
             this.canvas.style.cursor = handleCursor(handle);
@@ -2121,10 +2137,6 @@ export class CanvasEngine {
   private duplicateSelected(): void {
     const snap = this.snapshot;
     if (!snap || snap.selectedIds.length === 0) return;
-    const now = new Date().toISOString();
-    const ops = [];
-    const newIds: string[] = [];
-
     // Duplicating a frame duplicates its contents too
     const sourceIds = new Set(snap.selectedIds);
     const selectedFrames = new Set(snap.selectedIds.filter((id) => snap.document.elements[id]?.type === "frame"));
@@ -2133,44 +2145,15 @@ export class CanvasEngine {
         if (el.frameId && selectedFrames.has(el.frameId)) sourceIds.add(el.id);
       }
     }
-    const idMap = new Map<string, string>();
-    for (const id of sourceIds) {
-      const el = snap.document.elements[id];
-      if (el) idMap.set(id, `${el.type}-${crypto.randomUUID().slice(0, 8)}`);
-    }
-    const selectedSet = new Set(snap.selectedIds);
-
-    for (const id of snap.document.zOrder) {
-      if (!sourceIds.has(id)) continue;
-      const el = snap.document.elements[id];
-      const newId = idMap.get(id);
-      if (!el || !newId) continue;
-      const cloned = {
-        ...structuredClone(el),
-        id: newId,
-        x: el.x + 28,
-        y: el.y + 28,
-        createdAt: now,
-        updatedAt: now,
-      } as CanvasElement;
-      if (el.frameId && idMap.has(el.frameId)) cloned.frameId = idMap.get(el.frameId);
-      if (cloned.type === "connector") {
-        if (cloned.startBinding && idMap.has(cloned.startBinding.elementId)) {
-          cloned.startBinding = { ...cloned.startBinding, elementId: idMap.get(cloned.startBinding.elementId)! };
-        }
-        if (cloned.endBinding && idMap.has(cloned.endBinding.elementId)) {
-          cloned.endBinding = { ...cloned.endBinding, elementId: idMap.get(cloned.endBinding.elementId)! };
-        }
-      }
-      ops.push({ type: "upsert" as const, element: cloned });
-      if (selectedSet.has(id)) newIds.push(newId);
-    }
-
-    if (ops.length > 0) {
-      const store = useCanvasStore.getState();
-      store.applyOps(ops);
-      store.select(newIds);
-    }
+    const source = snap.document.zOrder
+      .filter((id) => sourceIds.has(id))
+      .map((id) => snap.document.elements[id]!)
+      .filter(Boolean);
+    const { ops, idMap } = cloneElements(source, 28, 28);
+    if (ops.length === 0) return;
+    const store = useCanvasStore.getState();
+    store.applyOps(ops);
+    store.select(snap.selectedIds.map((id) => idMap.get(id)).filter((id): id is string => Boolean(id)));
   }
 
   /** Finish the Frame tool: default-size frame on a plain click, adopt enclosed elements, start renaming. */

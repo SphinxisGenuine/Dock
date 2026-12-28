@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useCanvasStore } from "../store/canvasStore";
 import { CanvasEngine } from "./CanvasEngine";
 import { ingestDrop, ingestPaste } from "./ingestion";
+import { copySelectionToClipboard, pasteBoardItems } from "./clipboard";
+import { useTabsStore } from "../store/tabsStore";
 import { HIGHLIGHT_DRAG_TYPE, readHighlightDragData } from "../pdf/excerpts";
 
 interface CanvasViewportProps {
@@ -78,18 +80,36 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
   }, [engine]);
 
   useEffect(() => {
+    const isTyping = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+    // Board shortcuts apply only while the board is showing and no page text is selected
+    const boardHasFocus = (e: ClipboardEvent) =>
+      !isTyping(e.target) && useTabsStore.getState().activeTabId === "canvas";
+
     const onPaste = (e: ClipboardEvent) => {
-      const target = e.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
-      ) {
+      if (!boardHasFocus(e)) return;
+      const html = e.clipboardData?.getData("text/html") ?? "";
+      if (html && pasteBoardItems(html, engine.getViewportWorldRect(0))) {
+        e.preventDefault();
         return;
       }
       ingestPaste(e, engine.getViewportCenterWorld());
     };
+    const onCopyOrCut = (e: ClipboardEvent) => {
+      if (!boardHasFocus(e)) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+      copySelectionToClipboard(e, e.type === "cut");
+    };
     window.addEventListener("paste", onPaste);
-    return () => window.removeEventListener("paste", onPaste);
+    window.addEventListener("copy", onCopyOrCut);
+    window.addEventListener("cut", onCopyOrCut);
+    return () => {
+      window.removeEventListener("paste", onPaste);
+      window.removeEventListener("copy", onCopyOrCut);
+      window.removeEventListener("cut", onCopyOrCut);
+    };
   }, [engine]);
 
   const initialCam = useCanvasStore.getState().camera;
@@ -123,7 +143,10 @@ export function CanvasViewport({ engine, renderOverlay, children }: CanvasViewpo
           if (highlight) store.addExcerptCard(highlight, hl.sourceTitle, { at: worldPt });
           return;
         }
-        ingestDrop(e.nativeEvent, worldPt);
+        if (ingestDrop(e.nativeEvent, worldPt) && window.__TAURI_INTERNALS__) {
+          // A drop from another app doesn't activate Dock: bring it forward so it stays open
+          void import("@tauri-apps/api/core").then(({ invoke }) => invoke("focus_main_window")).catch(() => undefined);
+        }
       }}
       style={{
         position: "relative",
